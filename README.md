@@ -1,0 +1,68 @@
+# Watershed for Home Assistant
+
+A **local-first** Home Assistant integration for the Irrigreen Smart Controller 2,
+with a full sidebar panel. It talks to the controller directly over its LAN HTTP
+API — no cloud account required for anything here.
+
+> **Not affiliated with Irrigreen, Inc.** Watershed is an independent, community-built project for owners of Irrigreen controllers. "Irrigreen" is used only to describe compatibility. Use it with your own equipment and account.
+
+> **Status: v0.2 — read-only.** Live visibility (zones, schedules, run state,
+> diagnostics) plus a sidebar panel with an interactive map/editor canvas.
+> Control — starting/stopping zones, timed runs, the coverage scheduler, profile
+> swapping — is the next phase and is validated on live hardware before it ships.
+> There is **no command/write code in this release** by design.
+
+## Install via HACS (custom repository)
+
+1. In Home Assistant: **HACS → ⋮ (top right) → Custom repositories**.
+2. Add this repository's URL, category **Integration**, and add it.
+3. Find **Watershed** in HACS, download it, and **restart Home Assistant**.
+4. **Settings → Devices & Services → Add Integration → Watershed**, and
+   enter the controller's IP (e.g. `192.168.1.140`). HA must be on the same
+   network segment as the controller.
+
+A **Watershed** entry appears in the sidebar.
+
+## What you get
+
+**Sidebar panel** (dependency-free web component — no build step):
+- **Dashboard** — live stat tiles and per-zone cards with per-schedule revolution bars.
+- **Schedule** — the controller's schedules.
+- **Map & editor** — an interactive SVG canvas with draggable zone vertices and a
+  live angle/distance readout from the head. (Demo geometry today; wired to real
+  zone shapes next.)
+- **Profiles** — placeholder for swappable zone-shape sets.
+
+**Entities** (for automations; one device per controller):
+- Sensors: firmware, enabled/running zone counts, active-schedule count, error
+  count, weather-adjust, per-zone water-adjust.
+- Binary sensors: system running, per-zone running.
+
+All update every 30 s by local polling. The panel reads a one-shot snapshot over a
+WebSocket command (`watershed/get_data`).
+
+## Architecture
+
+- `model.py` — typed parsing of the controller's local JSON (tolerant of firmware changes).
+- `api.py` — async, read-only HTTP client over HA's aiohttp session.
+- `coordinator.py` — polls the read endpoints into one snapshot.
+- `websocket.py` — the panel's data API.
+- `panel.py` + `frontend/watershed-panel.js` — the sidebar app.
+- `scheduler.py` — the coverage engine (watering windows, daily/weekly goals, pass
+  tracking). Present and unit-tested; wired to command services in the control phase.
+
+## Roadmap
+
+- **Now:** read-only visibility + panel (this release).
+- **Next:** load real zone geometry into the editor; build out Schedule/Profiles
+  and the coverage-goal UI.
+- **Spring (validated on live hardware):** command services — timed runs (stop at a
+  pass boundary), zone start/stop, the coverage scheduler driving runs within
+  watering windows, seeded zones, and profile swapping — behind fail-closed guards,
+  using the controller's local key where writes need it.
+
+## Notes
+
+- Built and tested against a real controller (firmware 11.91) over its local API.
+- No decompiled or proprietary material is included; the integration is built from
+  the controller's observable local HTTP behavior and the owner's own data.

@@ -1,0 +1,32 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Watershed",
+        "description": "Enter your controller's local IP address. You can find it with the local read tools, or in your router's device list.",
+        "data": {
+          "host": "Controller IP address"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Couldn't reach a controller at that address. Check the IP and that this machine is on the same network as the controller."
+    },
+    "abort": {
+      "already_configured": "This controller is already set up."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "firmware": { "name": "Firmware" },
+      "enabled_zones": { "name": "Enabled zones" },
+      "running_zones": { "name": "Running zones" },
+      "active_schedules": { "name": "Active schedules" },
+      "error_count": { "name": "Error count" },
+      "weather_adjust": { "name": "Weather adjust" }
+    },
+    "binary_sensor": {
+      "system_running": { "name": "System running" }
+    }
+  }
+}

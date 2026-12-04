@@ -1,0 +1,18 @@
+"""Constants for the Watershed integration."""
+
+DOMAIN = "watershed"
+
+CONF_HOST = "host"
+
+# Local polling is cheap; 30 s keeps live state fresh without hammering the controller.
+DEFAULT_SCAN_INTERVAL = 30
+
+MANUFACTURER = "Irrigreen"
+
+# Sidebar panel
+PANEL_URL = "watershed"
+PANEL_TITLE = "Watershed"
+PANEL_ICON = "mdi:sprinkler-variant"
+
+# WebSocket API
+WS_GET_DATA = "watershed/get_data"
