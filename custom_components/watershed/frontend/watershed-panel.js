@@ -90,7 +90,7 @@ class WatershedPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._tab = "yard"; this._data = null; this._error = null; this._built = false;
     this._map = null;            // saved layout {heads,boundaries,obstacles,zones,profiles,satellite,settings,center}
-    this._edit = false; this._sub = "areas"; this._headTool = "place";
+    this._edit = false; this._sub = "areas"; this._headTool = "place"; this._zoneTool = "fit";
     this._mode = "view"; this._selZone = null; this._zonePage = null; this._showIds = false;
     this._lmap = null; this._anchor = null; this._saveMsg = ""; this._dirty = false;
   }
@@ -106,7 +106,7 @@ class WatershedPanel extends HTMLElement {
     catch (e) { this._error = (e && e.message) || "Couldn't reach the controller."; }
     this._updateHeader();
     if (this._tab === "zones" || this._tab === "schedule") this._renderBody();
-    else if (this._tab === "yard") { this._renderStatus(); if (!this._edit) this._redraw(); }
+    else if (this._tab === "yard") { this._renderStatus(); this._redraw(); this._renderZoneInfo(); }
   }
   _settings() { return this._map && this._map.settings ? this._map.settings : DEFAULT_SETTINGS; }
   async _loadMap() {
@@ -196,11 +196,15 @@ class WatershedPanel extends HTMLElement {
         .hd.sel{border-color:var(--teal);box-shadow:0 0 0 2px var(--teal);}
         .hd.un{background:#5b6670;color:#e8eef2;} .hd.run{background:var(--green);}
         .vtx{width:12px;height:12px;border-radius:50%;background:#0b1013;border:2px solid var(--teal);}
+        .rhandle{width:20px;height:20px;border-radius:50%;background:#35D0A5;color:#0b1013;font:700 13px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid #0b1013;cursor:grab;box-shadow:0 0 0 1px #0007;}
         .ohandle{width:14px;height:14px;border-radius:50%;background:var(--amber);border:2px solid #1b222a;}
         .ovtx{width:11px;height:11px;border-radius:2px;background:#0b1013;border:2px solid #888;}
         .bvtx{width:11px;height:11px;border-radius:50%;background:#0b1013;border:2px solid var(--blue);}
         .leaflet-container{background:#0b1013;font-family:inherit;}
         .zinfo{margin-top:10px;}
+        .yard{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start;} @media (max-width:860px){.yard{grid-template-columns:1fr;}}
+        #lmap.small{height:440px;}
+        .zline{display:flex;align-items:center;gap:8px;font-size:13px;padding:4px 2px;cursor:pointer;border-radius:6px;} .zline:hover{background:#1d2a33;} .zline span:last-child{margin-left:auto;}
         .zpage{display:grid;grid-template-columns:minmax(260px,360px) 1fr;gap:14px;} @media (max-width:760px){.zpage{grid-template-columns:1fr;}}
         .back{background:none;border:0;color:var(--teal);cursor:pointer;font-size:13px;padding:0;margin-bottom:10px;}
         .field{display:flex;flex-direction:column;gap:4px;margin:10px 0;} .field input[type=text],.field input:not([type]){width:100%;max-width:520px;}
@@ -218,13 +222,15 @@ class WatershedPanel extends HTMLElement {
     });
   }
   _goTab(t) {
-    if (this._tab === "yard" && t !== "yard" && this._lmap) { this._lmap.remove(); this._lmap = null; }
+    if (t === this._tab) return;
+    if (this._tab === "editor" && this._dirty && !confirm("You have unsaved map changes. Leave the editor anyway? (They stay until you reload; Save keeps them.)")) return;
+    if ((this._tab === "yard" || this._tab === "editor") && this._lmap) { this._finishShape(true); this._lmap.remove(); this._lmap = null; }
     this._tab = t; if (t !== "zones") this._zonePage = null;
     this._renderNav(); this._renderBody();
   }
   _renderNav() {
     const nav = this.shadowRoot.getElementById("nav"); if (!nav) return;
-    const tabs = [["yard", "Yard"], ["zones", "Zones"]];
+    const tabs = [["yard", "Yard"], ["zones", "Zones"], ["editor", "Map editor"]];
     if (!this._settings().hideSchedules) tabs.push(["schedule", "Irrigreen schedules"]);
     tabs.push(["profiles", "Profiles"], ["settings", "Settings"]);
     if (this._tab === "schedule" && this._settings().hideSchedules) this._tab = "yard";
@@ -242,7 +248,8 @@ class WatershedPanel extends HTMLElement {
   _renderBody() {
     const body = this.shadowRoot.getElementById("body"); if (!body) return;
     this._updateHeader();
-    if (this._tab === "yard") return this._renderMap(body);
+    if (this._tab === "yard") { this._edit = false; return this._renderMap(body); }
+    if (this._tab === "editor") { this._edit = true; return this._renderMap(body); }
     if (this._error && (this._tab === "zones" || this._tab === "schedule")) { body.innerHTML = `<div class="err">${this._esc(this._error)}</div>`; return; }
     if (this._tab === "zones") { body.innerHTML = this._zonePage != null ? this._zoneDetail(this._zonePage) : this._zonesList(); this._wireZones(); }
     else if (this._tab === "schedule") body.innerHTML = this._schedule();
@@ -459,7 +466,7 @@ class WatershedPanel extends HTMLElement {
   _loadProfile(id) {
     const p = this._map.profiles.find((x) => x.id === id); if (!p) return;
     this._map.zones = this._copyZones(p.zones); this._map.activeProfile = id; this._selZone = null;
-    this._saveMap(); this._edit = true; this._sub = "zones"; this._goTab("yard");
+    this._saveMap(); this._sub = "zones"; this._goTab("editor");
   }
   _renameProfile(id) {
     const p = this._map.profiles.find((x) => x.id === id); if (!p) return;
@@ -509,8 +516,13 @@ class WatershedPanel extends HTMLElement {
 
   async _renderMap(body) {
     if (!this._map) { body.innerHTML = `<div class="muted">Loading map...</div>`; return; }
-    body.innerHTML = `<div class="status" id="status"></div><div id="tb"></div><div class="layers" id="layers"></div><div class="hint" id="hint"></div><div id="lmap"></div><div class="zinfo" id="zinfo"></div>
-      <div class="note">Your layout is saved in Home Assistant, not on the controller.</div>`;
+    if (!this._edit) {
+      body.innerHTML = `<div class="yard"><div><div class="layers" id="layers"></div><div id="lmap" class="small"></div><div class="zinfo" id="zinfo"></div></div>
+        <div class="card ystat" id="status"></div></div>`;
+    } else {
+      body.innerHTML = `<div id="tb"></div><div class="layers" id="layers"></div><div class="hint" id="hint"></div><div id="lmap"></div>
+        <div class="note">Your layout is saved in Home Assistant, not on the controller.</div>`;
+    }
     this._applyMode(); this._renderStatus(); this._renderMapToolbar(); this._renderLayers();
     try { await this._ensureLeaflet(); } catch (e) { this.shadowRoot.getElementById("lmap").innerHTML = `<div class="err">Map library failed to load.</div>`; return; }
     this._initMap();
@@ -518,23 +530,33 @@ class WatershedPanel extends HTMLElement {
   _renderStatus() {
     const el = this.shadowRoot.getElementById("status"); if (!el) return;
     const d = this._data;
-    if (this._error) { el.innerHTML = `<span class="err" style="padding:4px 10px">${this._esc(this._error)}</span>`; return; }
-    if (!d) { el.innerHTML = `<span>Connecting…</span>`; return; }
-    const run = d.zones.filter((z) => z.is_running).map((z) => this._zoneMeta(z.zone).name);
+    if (this._error) { el.innerHTML = `<h3>Status</h3><div class="err">${this._esc(this._error)}</div>`; return; }
+    if (!d) { el.innerHTML = `<h3>Status</h3><div class="muted">Connecting\u2026</div>`; return; }
     const st = this._settings();
+    const running = d.zones.filter((z) => z.is_running);
     const onScheds = (d.schedules || []).filter((s) => s.enabled);
-    const warn = st.hideSchedules && onScheds.length ? `<div class="warn" style="width:100%;margin:0">Heads up: ${onScheds.length} Irrigreen schedule${onScheds.length > 1 ? "s are" : " is"} still switched on in the controller (${onScheds.map((s) => this._esc(s.name)).join(", ")}). Turn ${onScheds.length > 1 ? "them" : "it"} off in the Irrigreen app if Watershed is handling your watering.</div>` : "";
-    el.innerHTML = `<span>${run.length ? "<b>Watering:</b> " + run.map((n) => this._esc(n)).join(", ") : "<b>Idle</b>"}</span>
-      <span><b>${d.dashboard.enabled_zones.length}</b> zones enabled</span>
-      ${d.dashboard.error_count ? `<span style="color:#f6a"><b>${d.dashboard.error_count}</b> error${d.dashboard.error_count > 1 ? "s" : ""}</span>` : ""}
-      <span>Weather adjust <b>${(d.system_info.controller || {}).weather_adjust}\u00d7</b></span>
-      ${this._lastRunText(d)}${this._rainText()}${warn}`;
+    const warn = st.hideSchedules && onScheds.length ? `<div class="warn" style="margin:10px 0 0">${onScheds.length} Irrigreen schedule${onScheds.length > 1 ? "s are" : " is"} still switched on in the controller (${onScheds.map((s) => this._esc(s.name)).join(", ")}). Turn ${onScheds.length > 1 ? "them" : "it"} off in the Irrigreen app if Watershed is handling your watering.</div>` : "";
+    const row = (k, v) => v ? `<div class="kv"><span>${k}</span><span>${v}</span></div>` : "";
+    const zones = d.zones.map((z) => { const m = this._zoneMeta(z.zone);
+      return `<div class="zline" data-zone="${z.zone}"><span class="dot ${m.running ? "on" : ""}"></span><span>${z.zone}. ${this._esc(m.name)}</span><span class="muted">${this._esc(z.status)}</span></div>`; }).join("");
+    const rain = this._rainState();
+    el.innerHTML = `<div class="zrow" style="margin-bottom:8px"><h3 style="margin:0;font-size:16px">${running.length ? "Watering" : "Idle"}</h3>
+        ${running.length ? `<span class="muted">${running.map((z) => this._esc(this._zoneMeta(z.zone).name)).join(", ")}</span>` : ""}</div>
+      ${row("Last run", this._lastRunText(d))}
+      ${row("Rain/freeze sensor", rain ? `<b>${rain.some((x) => x) ? "tripped" : "clear"}</b>` : "")}
+      ${row("Errors", d.dashboard.error_count ? `<b style="color:#f6a">${d.dashboard.error_count}</b>` : "none")}
+      ${row("Weather adjust", (d.system_info.controller || {}).weather_adjust + "\u00d7")}
+      ${warn}
+      <div class="sub" style="margin:12px 0 4px">Zones</div><div class="zlist">${zones}</div>
+      <button class="b" id="toeditor" style="margin-top:12px">Open map editor \u2192</button>`;
+    el.querySelectorAll("[data-zone]").forEach((z) => z.addEventListener("click", () => { this._zonePage = parseInt(z.dataset.zone, 10); this._goTab("zones"); }));
+    el.querySelector("#toeditor").addEventListener("click", () => this._goTab("editor"));
   }
   _lastRunText(d) {
     const lr = (d.dashboard && d.dashboard.last_run) || {}; if (!lr.time_stamp) return "";
     const t = new Date(lr.time_stamp), g = lr.actual && typeof lr.actual.gallons === "number" ? lr.actual.gallons : null;
     const dur = lr.duration ? `${lr.duration.hours || 0}h ${lr.duration.minutes || 0}m` : "";
-    return `<span>Last run <b>${isNaN(t) ? "\u2014" : t.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " " + t.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</b>${dur ? " \u00b7 " + dur : ""}${g != null && g > 0 ? " \u00b7 " + g + " gal" : ""}</span>`;
+    return `<span><b>${isNaN(t) ? "\u2014" : t.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " " + t.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</b>${dur ? " \u00b7 " + dur : ""}${g != null && g > 0 ? " \u00b7 " + g + " gal" : ""}</span>`;
   }
   _rainText() {
     const r = this._rainState(); if (!r) return "";
@@ -604,10 +626,7 @@ class WatershedPanel extends HTMLElement {
     this._mode = { areas: "boundary", obstacles: "obstacle", zones: "zone",
                    heads: { place: "head", move: "headsel", orient: "orient" }[this._headTool] || "headsel" }[this._sub] || "view";
   }
-  _setEdit(on) {
-    if (!on && this._dirty && !confirm("You have unsaved layout changes. Leave edit mode anyway? (They stay on screen until you reload; Save keeps them.)")) return;
-    this._finishShape(true); this._edit = on; this._applyMode(); this._renderMapToolbar(); this._redraw(); this._renderZoneInfo();
-  }
+
 
   _mapClick(e) {
     const ll = { lat: +e.latlng.lat.toFixed(7), lng: +e.latlng.lng.toFixed(7) };
@@ -666,6 +685,7 @@ class WatershedPanel extends HTMLElement {
     const L = window.L, map = this._lmap; if (!L || !map) return;
     this._lHeads.clearLayers(); this._lBound.clearLayers(); this._lZones.clearLayers(); this._lObstacles.clearLayers(); this._lRing.clearLayers();
     const editing = (m) => this._edit && this._mode === m;
+    this._fitPoly = null; this._fitHandle = null;
     // obstacles (no-spray)
     this._map.obstacles.forEach((ob, oi) => {
       if (!ob.points || !ob.points.length) return;
@@ -687,19 +707,26 @@ class WatershedPanel extends HTMLElement {
     for (const [zn, poly] of Object.entries(this._map.zones)) {
       if (!poly || poly.length < 2) continue;
       const n = parseInt(zn, 10), sel = n === this._selZone, on = running[n];
-      const shape = L.polygon(poly.map((p) => [p.lat, p.lng]), { color: on ? "#5fbf2f" : "#35D0A5", weight: sel ? 3 : 2, fillOpacity: on ? 0.35 : (sel ? 0.2 : 0.08) }).addTo(this._lZones);
+      const fitting = sel && this._isFitting();
+      const drawn = fitting ? this._ctrlShapeLL(this._selHeadObj()) : poly;
+      const shape = L.polygon(drawn.map((p) => [p.lat, p.lng]), { color: on ? "#5fbf2f" : "#35D0A5", weight: sel ? 3 : 2, fillOpacity: on ? 0.35 : (sel ? 0.2 : 0.08) }).addTo(this._lZones);
       shape.bindTooltip(`${n}. ${this._esc(this._zoneMeta(n).name)}${on ? " — watering" : ""}`, { sticky: true });
       if (!this._edit || this._mode === "zone") shape.on("click", (ev) => {
         L.DomEvent.stop(ev); const h = this._map.heads.find((x) => x.zone === n);
         this._selectHead(h || null); this._selZone = n; this._redraw(); this._renderMapToolbar(); this._renderZoneInfo();
       });
-      if (sel && editing("zone")) poly.forEach((p, i) => this._vtx(this._lZones, p, '<div class="vtx"></div>', 12,
+      if (fitting) this._fitPoly = shape;
+      if (sel && editing("zone") && !fitting) poly.forEach((p, i) => this._vtx(this._lZones, p, '<div class="vtx"></div>', 12,
         (q) => { poly[i] = q; }, () => { poly.splice(i, 1); }, shape, () => poly));
     }
     const sh = this._selHeadObj();
+    if (this._isFitting() && !this._fitPoly) {           // zone has no polygon yet: show the controller outline
+      this._fitPoly = L.polygon(this._ctrlShapeLL(sh).map((p) => [p.lat, p.lng]), { color: "#35D0A5", weight: 3, fillOpacity: 0.2 }).addTo(this._lZones);
+    }
+    if (this._isFitting()) this._drawFitHandle(sh);
     if (sh && this._edit && (this._mode === "zone" || this._mode === "orient")) L.circle([sh.lat, sh.lng], { radius: MAX_THROW_FT / FT_PER_M, color: "#E0A33C", weight: 1.5, dashArray: "4 4", fill: false, opacity: 0.6, interactive: false }).addTo(this._lRing);
     this._ctrlOverlay = null;
-    if (sh && this._edit && (this._mode === "orient" || this._mode === "zone")) {
+    if (sh && this._edit && (this._mode === "orient" || (this._mode === "zone" && !this._isFitting()))) {
       const cl = this._ctrlShapeLL(sh);
       if (cl) this._ctrlOverlay = L.polygon(cl.map((q) => [q.lat, q.lng]), { color: "#c9d4dc", weight: 2, dashArray: "2 5", fill: false, interactive: false }).addTo(this._lRing);
     }
@@ -708,7 +735,8 @@ class WatershedPanel extends HTMLElement {
     const moveable = this._edit && (this._mode === "headsel" || this._mode === "head");
     for (const h of this._map.heads) {
       const sel = h.id === this._selHead, un = h.zone == null, on = !un && running[h.zone];
-      const mk = L.marker([h.lat, h.lng], { draggable: moveable, icon: L.divIcon({ className: "", html: `<div class="hd ${sel ? "sel" : ""} ${un ? "un" : ""} ${on ? "run" : ""}">${un ? "?" : h.zone}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(this._lHeads);
+      const fitHead = sel && this._isFitting();
+      const mk = L.marker([h.lat, h.lng], { draggable: moveable || fitHead, icon: L.divIcon({ className: "", html: `<div class="hd ${sel ? "sel" : ""} ${un ? "un" : ""} ${on ? "run" : ""}">${un ? "?" : h.zone}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(this._lHeads);
       if (moveable) {
         mk.on("drag", (ev) => { const ll = ev.target.getLatLng(); h.lat = +ll.lat.toFixed(7); h.lng = +ll.lng.toFixed(7); this._dirty = true; });
         mk.on("dragend", () => this._redraw());
@@ -719,6 +747,10 @@ class WatershedPanel extends HTMLElement {
           if (this._selHead === h.id) this._selectHead(null);
           this._dirty = true; this._redraw(); this._renderMapToolbar();
         });
+      }
+      if (fitHead) {
+        mk.on("drag", (ev) => { const ll = ev.target.getLatLng(); h.lat = +ll.lat.toFixed(7); h.lng = +ll.lng.toFixed(7); this._dirty = true; this._fitLive(h); });
+        mk.on("dragend", () => this._fitCommit(h));
       }
       mk.on("click", (ev) => { L.DomEvent.stop(ev); this._selectHead(h); this._redraw(); this._renderMapToolbar(); this._renderZoneInfo(); });
     }
@@ -755,6 +787,50 @@ class WatershedPanel extends HTMLElement {
       const d = this._dest(h.lat, h.lng, (hd + dir * q.angle_deg + 360) % 360, q.dist_ft);
       return { lat: +d.lat.toFixed(7), lng: +d.lng.toFixed(7) };
     });
+  }
+  /* Fit shape: move/turn the controller's stored outline to match the lawn. Moving
+     sets the head's position, turning sets its heading - calibrating the head to
+     the map. The zone polygon is rewritten from the outline when you let go. */
+  _isFitting() {
+    if (!this._edit || this._mode !== "zone" || this._zoneTool !== "fit") return false;
+    const h = this._selHeadObj(); return !!(h && h.zone != null && this._ctrlShape(h));
+  }
+  _fitPoint(h) {      // the outline's farthest point carries the rotate handle
+    const sh = this._ctrlShape(h); let best = sh.points[0];
+    for (const q of sh.points) if (q.dist_ft > best.dist_ft) best = q;
+    const hd = typeof h.heading === "number" ? h.heading : 0, dir = h.reverse ? -1 : 1;
+    return { q: best, ll: this._dest(h.lat, h.lng, (hd + dir * best.angle_deg + 360) % 360, best.dist_ft) };
+  }
+  _drawFitHandle(h) {
+    const L = window.L, f = this._fitPoint(h);
+    this._fitHandle = L.marker([f.ll.lat, f.ll.lng], { draggable: true, icon: L.divIcon({ className: "", html: '<div class="rhandle" title="drag to turn">\u21bb</div>', iconSize: [20, 20], iconAnchor: [10, 10] }) }).addTo(this._lRing);
+    this._fitHandle.on("drag", (ev) => {
+      const ll = ev.target.getLatLng(), dir = h.reverse ? -1 : 1;
+      h.heading = +((this._bearing(h.lat, h.lng, ll.lat, ll.lng) - dir * f.q.angle_deg + 720) % 360).toFixed(1);
+      this._dirty = true; this._fitLive(h, true);
+    });
+    this._fitHandle.on("dragend", () => this._fitCommit(h));
+  }
+  _fitLive(h, fromHandle) {
+    const cl = this._ctrlShapeLL(h); if (!cl) return;
+    if (this._fitPoly) this._fitPoly.setLatLngs(cl.map((p) => [p.lat, p.lng]));
+    if (!fromHandle && this._fitHandle) { const f = this._fitPoint(h); this._fitHandle.setLatLng([f.ll.lat, f.ll.lng]); }
+    const hint = this.shadowRoot.getElementById("hint");
+    if (hint) hint.textContent = `Zone ${h.zone}: heading ${(typeof h.heading === "number" ? h.heading : 0).toFixed(0)}\u00b0. Let go to apply.`;
+  }
+  _fitCommit(h) { this._map.zones[h.zone] = this._ctrlShapeLL(h); h.calibrated = true; this._dirty = true; this._redraw(); this._renderMapToolbar(); }
+
+  _loadAllCtrlShapes() {
+    const heads = this._map.heads.filter((h) => h.zone != null && this._ctrlShape(h));
+    if (!heads.length) return;
+    const have = heads.filter((h) => (this._map.zones[h.zone] || []).length > 2).length;
+    if (have && !confirm(`Replace ${have} drawn zone shape${have > 1 ? "s" : ""} with the controller's stored shapes?`)) return;
+    const unoriented = heads.filter((h) => typeof h.heading !== "number").map((h) => h.zone);
+    for (const h of heads) this._map.zones[h.zone] = this._ctrlShapeLL(h);
+    this._dirty = true; this._redraw(); this._renderMapToolbar();
+    const hint = this.shadowRoot.getElementById("hint");
+    if (hint) hint.textContent = `Loaded ${heads.length} controller shape${heads.length > 1 ? "s" : ""}.` + (unoriented.length
+      ? ` Zone${unoriented.length > 1 ? "s" : ""} ${unoriented.join(", ")} ${unoriented.length > 1 ? "have" : "has"} no orientation yet, so ${unoriented.length > 1 ? "they point" : "it points"} north - set it under Heads \u2192 Orient, then load again.` : "");
   }
   _useCtrlShape() {
     const h = this._selHeadObj(); const cl = this._ctrlShapeLL(h);
@@ -818,12 +894,7 @@ class WatershedPanel extends HTMLElement {
   _renderMapToolbar() {
     const tb = this.shadowRoot.getElementById("tb"); if (!tb) return;
     const saveBtn = `<button id="save" class="save">${this._saveMsg || (this._dirty ? "Save changes" : "Saved")}</button>`;
-    if (!this._edit) {
-      tb.innerHTML = `<div class="tools"><button id="edit">✎ Edit layout</button><span class="spacer"></span>${this._dirty ? saveBtn : ""}</div>`;
-      tb.querySelector("#edit").addEventListener("click", () => this._setEdit(true));
-      const sv = tb.querySelector("#save"); if (sv) sv.addEventListener("click", () => this._saveMap());
-      this._setHint(); return;
-    }
+    if (!this._edit) { this._setHint(); return; }
     const sh = this._selHeadObj();
     const seg = (k, l) => `<button data-sub="${k}" class="${this._sub === k ? "on" : ""}">${l}</button>`;
     let row2 = "";
@@ -854,34 +925,37 @@ class WatershedPanel extends HTMLElement {
       const assigned = this._map.heads.filter((h) => h.zone != null).sort((a, b) => a.zone - b.zone);
       const opts = assigned.map((h) => `<option value="${h.zone}" ${this._selZone === h.zone ? "selected" : ""}>${h.zone}. ${this._esc(this._zoneMeta(h.zone).name)}</option>`).join("");
       row2 = `<span class="lbl">Zone</span><select id="zonesel">${this._selZone == null ? '<option value="">Pick a zone…</option>' : ""}${opts || '<option value="">(no numbered heads yet)</option>'}</select>
-        <button id="ctrlshape" ${this._ctrlShape(sh) ? "" : "disabled"} title="copy the controller's stored outline (orient the head first)">Use controller shape</button>
+        ${this._ctrlShape(sh) ? `<span class="seg"><button data-zt="fit" class="${this._zoneTool === "fit" ? "on" : ""}">Fit shape</button><button data-zt="points" class="${this._zoneTool === "points" ? "on" : ""}">Edit points</button></span>
+        ${this._zoneTool === "fit" ? `<button id="flipdir">${sh.reverse ? "Sweep: reversed" : "Sweep: normal"}</button>` : ""}` : ""}
+        <button id="loadall" ${assigned.some((h) => this._ctrlShape(h)) ? "" : "disabled"} title="place every numbered head's stored controller outline on the map">Load all controller shapes</button>
         <button id="auto" ${assigned.length ? "" : "disabled"}>Auto-layout all zones</button>
         <select id="profsel" title="load a saved set of zone shapes"><option value="">Profile: ${this._esc(this._activeName())}</option>${(this._map.profiles || []).map((p) => `<option value="${p.id}">Load: ${this._esc(p.name)}</option>`).join("")}</select>`;
     }
     tb.innerHTML = `<div class="tools"><span class="lbl">Editing:</span><span class="seg">${seg("areas", "Yard areas")}${seg("obstacles", "Obstacles")}${seg("heads", "Heads")}${seg("zones", "Zones")}</span>
-        <span class="spacer"></span>${saveBtn}<button id="done">Done</button></div>
+        <span class="spacer"></span>${saveBtn}</div>
       <div class="tools sub">${row2}</div>`;
     const on = (id, fn) => { const el = tb.querySelector("#" + id); if (el) el.addEventListener(el.tagName === "SELECT" ? "change" : "click", () => fn(el)); };
     tb.querySelectorAll("[data-sub]").forEach((b) => b.addEventListener("click", () => { this._finishShape(true); this._sub = b.dataset.sub; this._applyMode(); this._renderMapToolbar(); this._redraw(); }));
+    tb.querySelectorAll("[data-zt]").forEach((b) => b.addEventListener("click", () => { this._zoneTool = b.dataset.zt; this._renderMapToolbar(); this._redraw(); }));
     tb.querySelectorAll("[data-ht]").forEach((b) => b.addEventListener("click", () => { this._headTool = b.dataset.ht; this._applyMode(); this._renderMapToolbar(); this._redraw(); }));
-    on("done", () => this._setEdit(false));
     on("save", () => this._saveMap());
     on("newshape", () => { this._finishShape(true); if (this._sub === "areas") { this._map.boundaries.push({ points: [] }); this._curBound = this._map.boundaries.length - 1; } else { this._map.obstacles.push({ type: this._obsType || "house", points: [] }); this._curObs = this._map.obstacles.length - 1; } this._renderMapToolbar(); this._setHint(); });
     on("finish", () => this._finishShape());
     on("obstype", (el) => { this._obsType = el.value; });
     const ot = tb.querySelector("#obstype"); if (ot) ot.value = this._obsType || "house";
     on("assign", (el) => { if (el.value === "") return; this._assignZone(el.value === "none" ? null : parseInt(el.value, 10)); });
-    on("flipdir", () => { const h = this._selHeadObj(); if (!h) return; h.reverse = !h.reverse; this._dirty = true; this._renderMapToolbar(); this._redraw(); });
+    on("flipdir", () => { const h = this._selHeadObj(); if (!h) return; h.reverse = !h.reverse; this._dirty = true; if (this._isFitting()) this._fitCommit(h); else { this._renderMapToolbar(); this._redraw(); } });
     on("ctrlshape", () => this._useCtrlShape());
     on("zonesel", (el) => { const n = parseInt(el.value, 10); if (isNaN(n)) return; this._selectHead(this._map.heads.find((h) => h.zone === n)); this._renderMapToolbar(); this._redraw(); });
     on("auto", () => this._autoLayout());
+    on("loadall", () => this._loadAllCtrlShapes());
     on("profsel", (el) => { if (el.value) this._loadProfile(el.value); });
     this._setHint();
   }
   _setHint() {
     const h = this.shadowRoot.getElementById("hint"); if (!h) return;
     const sh = this._selHeadObj();
-    if (!this._edit) { h.textContent = "Click a zone or head for details. Use Edit layout to change the yard, heads or zones."; return; }
+    if (!this._edit) return;
     const z = this._selZone != null ? "zone " + this._selZone : null;
     const map = {
       boundary: this._curBound != null ? "Click the map to add points to this yard area, then Finish area. Separate pieces of yard are separate areas." : "Drag a point to move it; double-click a point to delete it. + New yard area starts another piece.",
@@ -889,7 +963,7 @@ class WatershedPanel extends HTMLElement {
       head: "Click the map to drop a head. It starts unnumbered (?) — pick its zone in the Zone menu.",
       headsel: "Click a head to select it; drag to move; double-click to delete.",
       orient: sh ? (this._ctrlShape(sh) ? "Drag the orange handle until the dotted outline (the controller's stored shape) lines up with the yard. Flip Sweep if it comes out mirrored, then Use controller shape." : "Drag the orange handle to where this head's stream points at startup.") : "Click a head to orient it.",
-      zone: z ? `Editing ${z}: click the map to add a point, drag to move, double-click to delete. Dashed ring = ${MAX_THROW_FT} ft throw. Points ${(this._map.zones[this._selZone] || []).length} / ${MAX_POINTS}.` : "Pick a zone (or click one on the map) to edit its shape.",
+      zone: this._isFitting() ? `Fitting ${z}: drag the head to move its outline and the \u21bb handle to turn it until it matches the lawn (flip Sweep if it's mirrored). This sets where the head is and which way it faces. Edit points switches to point-by-point editing.` : z ? `Editing ${z}: click the map to add a point, drag to move, double-click to delete. Dashed ring = ${MAX_THROW_FT} ft throw. Points ${(this._map.zones[this._selZone] || []).length} / ${MAX_POINTS}.` : "Pick a zone (or click one on the map) to edit its shape.",
     };
     let t = map[this._mode] || "";
     if (sh && sh.zone == null && this._sub === "heads" && this._headTool !== "place") t = "This head has no zone number — pick one in the Zone menu. " + t;

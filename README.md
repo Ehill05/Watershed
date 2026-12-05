@@ -6,7 +6,7 @@ API — no cloud account required for anything here.
 
 > **Not affiliated with Irrigreen, Inc.** Watershed is an independent, community-built project for owners of Irrigreen controllers. "Irrigreen" is used only to describe compatibility. Use it with your own equipment and account.
 
-> **Status: v0.10 — yard-map home screen, zone pages and settings; reads your real zone shapes from the controller; geo map editor with multi-area yards, assign-after-placement heads, auto-layout, obstacles, orientation, and swappable profiles.** Live visibility
+> **Status: v0.11 — yard-map home screen, zone pages and settings; reads your real zone shapes from the controller; geo map editor with multi-area yards, assign-after-placement heads, auto-layout, obstacles, orientation, and swappable profiles.** Live visibility
 > (zones, schedules, run state, diagnostics), plus a real map (Leaflet) centered on
 > your HA home: place heads, draw one or more yard areas, edit zone polygons, and
 > auto-generate coverage zones. Saved in Home Assistant.
@@ -27,10 +27,14 @@ A **Watershed** entry appears in the sidebar.
 
 ## Screens
 
-- **Yard** (home): the map of your yard with zones coloured by live status. Click a
-  zone or head for a summary and a link to its zone page. **Edit layout** switches to
-  editing: pick what to edit (Yard areas, Obstacles, Heads, Zones) and only that
-  step's tools and points appear. A "Show" row toggles layers and the base map.
+- **Yard** (home): the map at half width with a status box beside it (watering
+  or idle, last run, rain/freeze sensor, errors, every zone's status). Zones are
+  coloured by live status; click a zone or head for a summary and its zone page.
+- **Map editor**: the full-size map with the editing tools. Pick what to edit
+  (Yard areas, Obstacles, Heads, Zones) and only that step's tools and points
+  appear. *Load all controller shapes* places every zone's stored outline on its
+  head in one go; **Fit shape** lets you drag a zone's outline into place and turn
+  it to match the lawn, which calibrates that head's position and direction. A "Show" row toggles layers and the base map.
 - **Zones**: a card per zone with its controller shape; each zone has its own page
   (shape, settings such as seeding and double coverage, schedules).
 - **Irrigreen schedules**: the controller's own routines. Can be hidden in Settings
