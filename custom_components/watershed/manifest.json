@@ -1,12 +1,18 @@
 {
   "domain": "watershed",
   "name": "Watershed",
-  "version": "0.10.0",
-  "documentation": "https://github.com/Ehill05/watershed",
-  "issue_tracker": "https://github.com/Ehill05/watershed/issues",
   "codeowners": [],
   "config_flow": true,
-  "iot_class": "local_polling",
+  "dependencies": [
+    "frontend",
+    "http",
+    "panel_custom",
+    "websocket_api"
+  ],
+  "documentation": "https://github.com/Ehill05/watershed",
   "integration_type": "device",
-  "requirements": []
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/Ehill05/watershed/issues",
+  "requirements": [],
+  "version": "0.10.1"
 }
