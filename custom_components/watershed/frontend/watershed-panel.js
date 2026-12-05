@@ -38,15 +38,20 @@ const AL = {
     if (dm > tol) { const l = AL.rdp(pts.slice(0, idx + 1), tol), r = AL.rdp(pts.slice(idx), tol); return l.slice(0, -1).concat(r); }
     return [pts[0], pts[pts.length - 1]];
   },
+  /* Add points along long edges (straight runs hold throw more consistently with
+     more points), always splitting the currently longest edge, and never exceeding
+     the controller's point cap. */
   reinforce(ring, maxEdge, cap) {
-    let out = ring.slice(), changed = true;
-    while (changed && out.length < cap) {
-      changed = false; const next = [];
+    const out = ring.slice();
+    while (out.length < cap) {
+      let best = -1, bl = maxEdge;
       for (let i = 0; i < out.length; i++) {
-        const a = out[i], b = out[(i + 1) % out.length]; next.push(a);
-        if (Math.hypot(b.x - a.x, b.y - a.y) > maxEdge && next.length + 1 < cap) { next.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }); changed = true; }
+        const a = out[i], b = out[(i + 1) % out.length], L = Math.hypot(b.x - a.x, b.y - a.y);
+        if (L > bl) { bl = L; best = i; }
       }
-      out = next;
+      if (best < 0) break;
+      const a = out[best], b = out[(best + 1) % out.length];
+      out.splice(best + 1, 0, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
     }
     return out;
   },
@@ -67,6 +72,12 @@ const AL = {
     if (samples.length < 3) return [];
     let tol = 0.5, ring = AL.rdp(samples, tol);
     while (ring.length > MAX_POINTS - 2) { tol *= 1.5; ring = AL.rdp(samples, tol); }
+    // the samples run 0..358 deg, so the last point sits right beside the first:
+    // drop it when it adds nothing, so no two vertices overlap where the ring closes
+    while (ring.length > 3) {
+      const a = ring[ring.length - 1], b = ring[0], c = ring[ring.length - 2];
+      if (Math.hypot(a.x - b.x, a.y - b.y) < 2 || AL.perp(a, c, b) < tol) ring.pop(); else break;
+    }
     return AL.reinforce(ring, 8, MAX_POINTS);
   },
 };
@@ -76,7 +87,7 @@ class WatershedPanel extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._tab = "dashboard"; this._data = null; this._error = null; this._built = false;
-    this._map = null;            // saved layout {heads,boundary,zones,satellite,center}
+    this._map = null;            // saved layout {heads,boundaries,obstacles,zones,profiles,satellite,center}
     this._mode = "select"; this._selZone = null;
     this._lmap = null; this._anchor = null; this._saveMsg = ""; this._dirty = false;
   }
@@ -93,16 +104,19 @@ class WatershedPanel extends HTMLElement {
     if (this._tab === "dashboard" || this._tab === "schedule") this._renderBody(); else this._updateHeader();
   }
   async _loadMap() {
-    const def = { heads: [], boundary: [], obstacles: [], zones: {}, profiles: [], activeProfile: null, satellite: { provider: "none", url: "", layer: "osm" }, center: null };
+    const def = { heads: [], boundaries: [], obstacles: [], zones: {}, profiles: [], activeProfile: null, satellite: { provider: "none", url: "", layer: "osm" }, center: null };
     try { this._map = await this._hass.connection.sendMessagePromise({ type: "watershed/get_map" }); } catch (e) { this._map = def; }
     const m = this._map = (this._map && typeof this._map === "object") ? this._map : def;
-    for (const k of ["heads", "boundary", "obstacles"]) if (!Array.isArray(m[k])) m[k] = [];
+    if (!Array.isArray(m.boundaries)) m.boundaries = (Array.isArray(m.boundary) && m.boundary.length) ? [{ points: m.boundary }] : [];
+    delete m.boundary;
+    for (const k of ["heads", "boundaries", "obstacles"]) if (!Array.isArray(m[k])) m[k] = [];
     if (!m.zones || typeof m.zones !== "object") m.zones = {};
     if (!m.satellite) m.satellite = def.satellite;
     if (!Array.isArray(m.profiles)) m.profiles = [];
     if (!("activeProfile" in m)) m.activeProfile = null;
     // migrate away from any old feet-based schema (heads without lat)
     m.heads = m.heads.filter((h) => typeof h.lat === "number" && typeof h.lng === "number");
+    m.heads.forEach((h, i) => { if (!h.id) h.id = "h" + Date.now().toString(36) + i; if (h.zone === undefined) h.zone = null; });
     if (this._tab === "map") this._renderBody();
   }
   async _saveMap() {
@@ -154,6 +168,7 @@ class WatershedPanel extends HTMLElement {
         #lmap{width:100%;height:560px;border:1px solid var(--line);border-radius:12px;background:#0b1013;}
         .hd{width:22px;height:22px;border-radius:50%;background:var(--amber);color:#1b222a;font:700 12px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid #1b222a;box-shadow:0 0 0 1px #0007;}
         .hd.sel{border-color:var(--teal);box-shadow:0 0 0 2px var(--teal);}
+        .hd.un{background:#5b6670;color:#e8eef2;}
         .vtx{width:12px;height:12px;border-radius:50%;background:#0b1013;border:2px solid var(--teal);}
         .ohandle{width:14px;height:14px;border-radius:50%;background:var(--amber);border:2px solid #1b222a;}
         .ovtx{width:11px;height:11px;border-radius:2px;background:#0b1013;border:2px solid #888;}
@@ -359,100 +374,134 @@ class WatershedPanel extends HTMLElement {
   }
 
   _fit() {
-    const L = window.L, pts = [...this._map.heads, ...this._map.boundary].map((p) => [p.lat, p.lng]);
+    const L = window.L, pts = this._map.heads.map((p) => [p.lat, p.lng]);
+    for (const b of this._map.boundaries) for (const p of b.points) pts.push([p.lat, p.lng]);
     for (const z of Object.values(this._map.zones)) for (const p of z) pts.push([p.lat, p.lng]);
     if (pts.length >= 2 && this._lmap) this._lmap.fitBounds(L.latLngBounds(pts).pad(0.25));
   }
+  _newId() { return "h" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+  _selHeadObj() { return this._map.heads.find((h) => h.id === this._selHead) || null; }
+  _selectHead(h) { this._selHead = h ? h.id : null; this._selZone = h && h.zone != null ? h.zone : null; }
 
   _mapClick(e) {
     const ll = { lat: +e.latlng.lat.toFixed(7), lng: +e.latlng.lng.toFixed(7) };
-    if (this._mode === "head") { this._map.heads.push({ zone: this._nextZone(), ...ll }); this._dirty = true; this._redraw(); this._renderMapToolbar(); }
-    else if (this._mode === "boundary") { this._map.boundary.push(ll); this._dirty = true; this._redraw(); }
-    else if (this._mode === "zone" && this._selZone) {
+    if (this._mode === "head") {
+      const h = { id: this._newId(), zone: null, ...ll };
+      this._map.heads.push(h); this._selectHead(h); this._dirty = true; this._redraw(); this._renderMapToolbar();
+    } else if (this._mode === "boundary") {
+      if (this._curBound == null || !this._map.boundaries[this._curBound]) { this._map.boundaries.push({ points: [ll] }); this._curBound = this._map.boundaries.length - 1; }
+      else this._map.boundaries[this._curBound].points.push(ll);
+      this._dirty = true; this._redraw();
+    } else if (this._mode === "zone" && this._selZone != null) {
       const poly = this._map.zones[this._selZone] || (this._map.zones[this._selZone] = []);
       if (poly.length < MAX_POINTS) { poly.push(ll); this._dirty = true; this._redraw(); }
-    }
-    else if (this._mode === "obstacle") {
-      if (this._curObs == null) { this._map.obstacles.push({ type: this._obsType || "house", points: [ll] }); this._curObs = this._map.obstacles.length - 1; }
-      else { this._map.obstacles[this._curObs].points.push(ll); }
+    } else if (this._mode === "obstacle") {
+      if (this._curObs == null || !this._map.obstacles[this._curObs]) { this._map.obstacles.push({ type: this._obsType || "house", points: [ll] }); this._curObs = this._map.obstacles.length - 1; }
+      else this._map.obstacles[this._curObs].points.push(ll);
       this._dirty = true; this._redraw();
     }
   }
-  _nextZone() { const used = new Set(this._map.heads.map((h) => h.zone)); for (let i = 1; i <= MAX_ZONES; i++) if (!used.has(i)) return i; return this._map.heads.length + 1; }
+  _finishShape() {
+    if (this._curBound != null && this._map.boundaries[this._curBound] && this._map.boundaries[this._curBound].points.length < 3) this._map.boundaries.splice(this._curBound, 1);
+    if (this._curObs != null && this._map.obstacles[this._curObs] && this._map.obstacles[this._curObs].points.length < 3) this._map.obstacles.splice(this._curObs, 1);
+    this._curBound = null; this._curObs = null; this._redraw();
+  }
+
+  /* A draggable vertex. During drag only the parent shape's outline is updated
+     (setLatLngs); the full redraw waits for the drop, so the marker being dragged
+     is never destroyed mid-drag. */
+  _vtx(group, p, html, size, onMove, onDel, shape, shapePts) {
+    const L = window.L;
+    const mk = L.marker([p.lat, p.lng], { draggable: true, icon: L.divIcon({ className: "", html, iconSize: [size, size], iconAnchor: [size / 2, size / 2] }) }).addTo(group);
+    mk.on("drag", (ev) => {
+      const l = ev.target.getLatLng(); onMove({ lat: +l.lat.toFixed(7), lng: +l.lng.toFixed(7) }); this._dirty = true;
+      if (shape) shape.setLatLngs(shapePts().map((q) => [q.lat, q.lng]));
+    });
+    mk.on("dragend", () => this._redraw());
+    mk.on("dblclick", (ev) => { L.DomEvent.stop(ev); onDel(); this._dirty = true; this._redraw(); });
+    return mk;
+  }
 
   _redraw() {
     const L = window.L, map = this._lmap; if (!L || !map) return;
     this._lHeads.clearLayers(); this._lBound.clearLayers(); this._lZones.clearLayers(); this._lObstacles.clearLayers(); this._lRing.clearLayers();
+    const editable = (m) => this._mode === m || this._mode === "select";
     // obstacles (no-spray)
     this._map.obstacles.forEach((ob, oi) => {
-      if (!ob.points || ob.points.length < 2) return;
+      if (!ob.points || !ob.points.length) return;
       const col = OBSTACLE_TYPES[ob.type] || OBSTACLE_TYPES.other;
-      const lls = ob.points.map((p) => [p.lat, p.lng]);
-      L[ob.points.length >= 3 ? "polygon" : "polyline"](lls, { color: col, weight: 2, fillColor: col, fillOpacity: 0.35 }).addTo(this._lObstacles);
-      if (this._mode === "obstacle" || this._mode === "select") ob.points.forEach((p, i) => {
-        const mk = L.marker([p.lat, p.lng], { draggable: true, icon: L.divIcon({ className: "", html: `<div class="ovtx" style="border-color:${col}"></div>`, iconSize: [11, 11], iconAnchor: [6, 6] }) }).addTo(this._lObstacles);
-        mk.on("drag", (ev) => { const l = ev.target.getLatLng(); ob.points[i] = { lat: +l.lat.toFixed(7), lng: +l.lng.toFixed(7) }; this._dirty = true; this._redraw(); });
-        mk.on("dblclick", (ev) => { L.DomEvent.stop(ev); ob.points.splice(i, 1); if (ob.points.length < 2) this._map.obstacles.splice(oi, 1); this._dirty = true; this._redraw(); });
-      });
+      const shape = ob.points.length >= 2 ? L[ob.points.length >= 3 ? "polygon" : "polyline"](ob.points.map((p) => [p.lat, p.lng]), { color: col, weight: 2, fillColor: col, fillOpacity: 0.35 }).addTo(this._lObstacles) : null;
+      if (editable("obstacle")) ob.points.forEach((p, i) => this._vtx(this._lObstacles, p, `<div class="ovtx" style="border-color:${col}"></div>`, 11,
+        (q) => { ob.points[i] = q; }, () => { ob.points.splice(i, 1); if (ob.points.length < 2) { this._map.obstacles.splice(oi, 1); this._curObs = null; } }, shape, () => ob.points));
     });
-    // boundary
-    if (this._map.boundary.length >= 2) {
-      const lls = this._map.boundary.map((p) => [p.lat, p.lng]);
-      L[this._map.boundary.length >= 3 ? "polygon" : "polyline"](lls, { color: "#4FA8E8", weight: 2, dashArray: "6 4", fillOpacity: 0.07 }).addTo(this._lBound);
-    }
-    this._map.boundary.forEach((p, i) => {
-      const mk = L.marker([p.lat, p.lng], { draggable: true, icon: L.divIcon({ className: "", html: '<div class="bvtx"></div>', iconSize: [11, 11], iconAnchor: [6, 6] }) }).addTo(this._lBound);
-      mk.on("drag", (ev) => { const ll = ev.target.getLatLng(); this._map.boundary[i] = { lat: +ll.lat.toFixed(7), lng: +ll.lng.toFixed(7) }; this._dirty = true; this._redrawBoundaryPoly(); });
-      mk.on("dblclick", (ev) => { L.DomEvent.stop(ev); this._map.boundary.splice(i, 1); this._dirty = true; this._redraw(); });
+    // yard boundaries (one or more pieces, for non-contiguous yards)
+    this._map.boundaries.forEach((b, bi) => {
+      if (!b.points || !b.points.length) return;
+      const cur = bi === this._curBound;
+      const shape = b.points.length >= 2 ? L[b.points.length >= 3 ? "polygon" : "polyline"](b.points.map((p) => [p.lat, p.lng]), { color: "#4FA8E8", weight: cur ? 3 : 2, dashArray: "6 4", fillOpacity: 0.07 }).addTo(this._lBound) : null;
+      if (editable("boundary")) b.points.forEach((p, i) => this._vtx(this._lBound, p, '<div class="bvtx"></div>', 11,
+        (q) => { b.points[i] = q; }, () => { b.points.splice(i, 1); if (b.points.length < 2) { this._map.boundaries.splice(bi, 1); this._curBound = null; } }, shape, () => b.points));
     });
     // zones
     for (const [zn, poly] of Object.entries(this._map.zones)) {
       if (!poly || poly.length < 2) continue;
       const sel = parseInt(zn, 10) === this._selZone;
-      L.polygon(poly.map((p) => [p.lat, p.lng]), { color: "#35D0A5", weight: 2, fillOpacity: sel ? 0.18 : 0.08 }).addTo(this._lZones);
-      if (sel) poly.forEach((p, i) => {
-        const mk = L.marker([p.lat, p.lng], { draggable: true, icon: L.divIcon({ className: "", html: '<div class="vtx"></div>', iconSize: [12, 12], iconAnchor: [6, 6] }) }).addTo(this._lZones);
-        mk.on("drag", (ev) => { const ll = ev.target.getLatLng(); this._map.zones[this._selZone][i] = { lat: +ll.lat.toFixed(7), lng: +ll.lng.toFixed(7) }; this._dirty = true; this._redrawZonePoly(); });
-        mk.on("dblclick", (ev) => { L.DomEvent.stop(ev); this._map.zones[this._selZone].splice(i, 1); this._dirty = true; this._redraw(); });
-      });
+      const shape = L.polygon(poly.map((p) => [p.lat, p.lng]), { color: "#35D0A5", weight: 2, fillOpacity: sel ? 0.18 : 0.08 }).addTo(this._lZones);
+      if (sel && (this._mode === "zone" || this._mode === "select")) poly.forEach((p, i) => this._vtx(this._lZones, p, '<div class="vtx"></div>', 12,
+        (q) => { poly[i] = q; }, () => { poly.splice(i, 1); }, shape, () => poly));
     }
-    // throw ring around selected head
-    const sh = this._map.heads.find((h) => h.zone === this._selZone);
-    if (this._mode === "zone" && sh) L.circle([sh.lat, sh.lng], { radius: MAX_THROW_FT / FT_PER_M, color: "#E0A33C", weight: 1.5, dashArray: "4 4", fill: false, opacity: 0.6 }).addTo(this._lRing);
-    // heading arrow + (in orient mode) draggable handle for the selected head
-    const oh = this._map.heads.find((h) => h.zone === this._selZone);
-    if (oh && (this._mode === "orient" || typeof oh.heading === "number")) {
-      const hd = typeof oh.heading === "number" ? oh.heading : 0;
-      const end = this._dest(oh.lat, oh.lng, hd, MAX_THROW_FT * 0.6);
-      L.polyline([[oh.lat, oh.lng], [end.lat, end.lng]], { color: "#E0A33C", weight: 2 }).addTo(this._lRing);
-      if (this._mode === "orient") {
-        const hm = L.marker([end.lat, end.lng], { draggable: true, icon: L.divIcon({ className: "", html: '<div class="ohandle"></div>', iconSize: [14, 14], iconAnchor: [7, 7] }) }).addTo(this._lRing);
-        hm.on("drag", (ev) => { const ll = ev.target.getLatLng(); oh.heading = this._bearing(oh.lat, oh.lng, ll.lat, ll.lng); this._dirty = true; this._lRing.clearLayers(); this._redrawHeading(oh); });
-        hm.on("dragend", () => this._redraw());
-      }
-    }
+    const sh = this._selHeadObj();
+    // throw ring around the selected head
+    if (sh && this._mode === "zone") L.circle([sh.lat, sh.lng], { radius: MAX_THROW_FT / FT_PER_M, color: "#E0A33C", weight: 1.5, dashArray: "4 4", fill: false, opacity: 0.6 }).addTo(this._lRing);
+    // heading arrow + (orient mode) draggable handle
+    if (sh && (this._mode === "orient" || typeof sh.heading === "number")) this._redrawHeading(sh, this._mode === "orient");
     // heads
     for (const h of this._map.heads) {
-      const sel = h.zone === this._selZone;
-      const mk = L.marker([h.lat, h.lng], { draggable: true, icon: L.divIcon({ className: "", html: `<div class="hd ${sel ? "sel" : ""}">${h.zone}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(this._lHeads);
-      mk.on("drag", (ev) => { const ll = ev.target.getLatLng(); h.lat = +ll.lat.toFixed(7); h.lng = +ll.lng.toFixed(7); this._dirty = true; this._lRing.clearLayers(); if (this._mode === "zone" && sel) L.circle([h.lat, h.lng], { radius: MAX_THROW_FT / FT_PER_M, color: "#E0A33C", weight: 1.5, dashArray: "4 4", fill: false, opacity: 0.6 }).addTo(this._lRing); });
-      mk.on("click", (ev) => { L.DomEvent.stop(ev); this._selZone = h.zone; if (this._mode !== "orient") this._mode = "zone"; this._redraw(); this._renderMapToolbar(); });
-      mk.on("dblclick", (ev) => { L.DomEvent.stop(ev); this._map.heads = this._map.heads.filter((x) => x.zone !== h.zone); delete this._map.zones[h.zone]; if (this._selZone === h.zone) this._selZone = null; this._dirty = true; this._redraw(); this._renderMapToolbar(); });
+      const sel = h.id === this._selHead, un = h.zone == null;
+      const mk = L.marker([h.lat, h.lng], { draggable: true, icon: L.divIcon({ className: "", html: `<div class="hd ${sel ? "sel" : ""} ${un ? "un" : ""}">${un ? "?" : h.zone}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(this._lHeads);
+      mk.on("drag", (ev) => { const ll = ev.target.getLatLng(); h.lat = +ll.lat.toFixed(7); h.lng = +ll.lng.toFixed(7); this._dirty = true; });
+      mk.on("dragend", () => this._redraw());
+      mk.on("click", (ev) => { L.DomEvent.stop(ev); this._selectHead(h); if (this._mode !== "orient") this._mode = h.zone != null ? "zone" : "select"; this._redraw(); this._renderMapToolbar(); });
+      mk.on("dblclick", (ev) => {
+        L.DomEvent.stop(ev); this._map.heads = this._map.heads.filter((x) => x.id !== h.id);
+        if (h.zone != null) delete this._map.zones[h.zone];
+        if (this._selHead === h.id) this._selectHead(null);
+        this._dirty = true; this._redraw(); this._renderMapToolbar();
+      });
     }
     this._setHint();
     const sv = this.shadowRoot.getElementById("save"); if (sv) sv.textContent = this._saveMsg || (this._dirty ? "Save*" : "Save");
   }
-  _redrawHeading(oh) {
+  _redrawHeading(oh, withHandle) {
     const L = window.L; const hd = typeof oh.heading === "number" ? oh.heading : 0;
     const end = this._dest(oh.lat, oh.lng, hd, MAX_THROW_FT * 0.6);
-    L.polyline([[oh.lat, oh.lng], [end.lat, end.lng]], { color: "#E0A33C", weight: 2 }).addTo(this._lRing);
+    const line = L.polyline([[oh.lat, oh.lng], [end.lat, end.lng]], { color: "#E0A33C", weight: 2 }).addTo(this._lRing);
+    if (!withHandle) return;
     const hm = L.marker([end.lat, end.lng], { draggable: true, icon: L.divIcon({ className: "", html: '<div class="ohandle"></div>', iconSize: [14, 14], iconAnchor: [7, 7] }) }).addTo(this._lRing);
-    hm.on("drag", (ev) => { const ll = ev.target.getLatLng(); oh.heading = this._bearing(oh.lat, oh.lng, ll.lat, ll.lng); this._dirty = true; this._lRing.clearLayers(); this._redrawHeading(oh); });
+    hm.on("drag", (ev) => {
+      const ll = ev.target.getLatLng(); oh.heading = this._bearing(oh.lat, oh.lng, ll.lat, ll.lng); this._dirty = true;
+      line.setLatLngs([[oh.lat, oh.lng], [ll.lat, ll.lng]]);
+      const h = this.shadowRoot.getElementById("hint"); if (h) h.textContent = `Orienting ${oh.zone != null ? "Zone " + oh.zone : "head"}: heading ${oh.heading.toFixed(0)}° (drag the handle to where the head points at startup).`;
+    });
     hm.on("dragend", () => this._redraw());
-    const h = this.shadowRoot.getElementById("hint"); if (h) h.textContent = `Orienting Zone ${oh.zone}: heading ${hd.toFixed(0)}\u00b0 (drag the handle to where the head points at startup).`;
   }
-  _redrawBoundaryPoly() { this._redraw(); }
-  _redrawZonePoly() { this._redraw(); }
+
+  /* Assign (or swap) a zone number for the selected head. Zone shapes follow their heads. */
+  _assignZone(n) {
+    const H = this._selHeadObj(); if (!H) return;
+    const zones = this._map.zones, old = H.zone;
+    if (n === old) return;
+    if (n == null) { if (old != null) delete zones[old]; H.zone = null; this._selZone = null; }
+    else {
+      const other = this._map.heads.find((x) => x.zone === n && x.id !== H.id);
+      const polyH = old != null ? zones[old] : undefined, polyO = zones[n];
+      delete zones[n]; if (old != null) delete zones[old];
+      if (polyH) zones[n] = polyH;
+      if (other) { other.zone = old; if (old != null && polyO) zones[old] = polyO; }
+      H.zone = n; this._selZone = n;
+    }
+    this._dirty = true; this._redraw(); this._renderMapToolbar();
+  }
 
   _inPoly(lat, lng, pts) {
     let c = false;
@@ -467,49 +516,69 @@ class WatershedPanel extends HTMLElement {
     if (Object.keys(this._map.zones).length && !confirm("Replace existing zone shapes with auto-generated ones?")) return;
     this._anchor = this._homeLatLng();
     const obs = (this._map.obstacles || []).filter((o) => o.points && o.points.length >= 3);
-    const inside = this._map.heads.filter((h) => obs.some((o) => this._inPoly(h.lat, h.lng, o.points)));
-    const heads = this._map.heads.map((h) => ({ zone: h.zone, ...this._toFeet(h.lat, h.lng) }));
-    const boundary = this._map.boundary.map((p) => this._toFeet(p.lat, p.lng));
-    const obstacles = obs.map((ob) => ob.points.map((p) => this._toFeet(p.lat, p.lng)));
-    const skip = new Set(inside.map((h) => h.zone));
-    const zones = {};
-    for (const h of heads) {
-      if (skip.has(h.zone)) { zones[h.zone] = []; continue; }  // head sits inside an obstacle: no zone
-      const poly = AL.zoneFor(h, heads, boundary.length >= 3 ? boundary : null, obstacles);
+    const pieces = (this._map.boundaries || []).filter((b) => b.points && b.points.length >= 3);
+    const ft = (pts) => pts.map((p) => this._toFeet(p.lat, p.lng));
+    const all = this._map.heads.map((h) => ({ id: h.id, zone: h.zone, src: h, ...this._toFeet(h.lat, h.lng) }));
+    const obstacles = obs.map((o) => ft(o.points));
+    const notes = [], zones = {};
+    for (const h of all) {
+      if (h.zone == null) continue;                       // unassigned: still blocks neighbours, gets no zone
+      if (obs.some((o) => this._inPoly(h.src.lat, h.src.lng, o.points))) { zones[h.zone] = []; notes.push(`zone ${h.zone} is inside an obstacle`); continue; }
+      let piece = null;
+      if (pieces.length) {
+        piece = pieces.find((b) => this._inPoly(h.src.lat, h.src.lng, b.points));
+        if (!piece) { zones[h.zone] = []; notes.push(`zone ${h.zone} is outside every yard boundary`); continue; }
+      }
+      const poly = AL.zoneFor(h, all, piece ? ft(piece.points) : null, obstacles);
       zones[h.zone] = poly.map((p) => this._toLatLng(p.x, p.y));
     }
+    const un = all.filter((h) => h.zone == null).length;
+    if (un) notes.push(`${un} head${un > 1 ? "s have" : " has"} no zone number yet (assign to generate)`);
     this._map.zones = zones; this._dirty = true; this._redraw();
-    if (inside.length) {
-      const h = this.shadowRoot.getElementById("hint");
-      if (h) h.textContent = `Heads inside an obstacle were left without a zone (move them out of the no-spray area): zone ${inside.map((x) => x.zone).join(", ")}.`;
-    }
+    if (notes.length) { const h = this.shadowRoot.getElementById("hint"); if (h) h.textContent = "Auto-layout: " + notes.join("; ") + "."; }
   }
 
   _renderMapToolbar() {
     const tb = this.shadowRoot.getElementById("tb"); if (!tb) return;
-    const heads = this._map.heads.slice().sort((a, b) => a.zone - b.zone);
-    const opts = heads.map((h) => `<option value="${h.zone}" ${this._selZone === h.zone ? "selected" : ""}>Zone ${h.zone}</option>`).join("");
+    const assigned = this._map.heads.filter((h) => h.zone != null).sort((a, b) => a.zone - b.zone);
+    const opts = assigned.map((h) => `<option value="${h.zone}" ${this._selZone === h.zone ? "selected" : ""}>Zone ${h.zone}</option>`).join("");
+    const names = {}; for (const z of ((this._data && this._data.zones) || [])) names[z.zone] = z.name;
+    const sh = this._selHeadObj();
+    const used = {}; for (const h of this._map.heads) if (h.zone != null) used[h.zone] = h.id;
+    let aopts = `<option value="">${sh ? (sh.zone != null ? "Zone " + sh.zone : "Assign zone…") : "Select a head"}</option>`;
+    if (sh) {
+      aopts += `<option value="none">— unassigned —</option>`;
+      for (let n = 1; n <= MAX_ZONES; n++) {
+        const nm = names[n] ? " — " + names[n] : "";
+        const tag = used[n] && used[n] !== sh.id ? " (swap)" : "";
+        aopts += `<option value="${n}">${n}${this._esc(nm)}${tag}</option>`;
+      }
+    }
     const m = (n, l) => `<button data-mode="${n}" class="${this._mode === n ? "on" : ""}">${l}</button>`;
     const sat = this._map.satellite || {};
     tb.className = "tools";
-    tb.innerHTML = `${m("select", "Select")}${m("head", "Place head")}${m("boundary", "Draw boundary")}
-      <button data-mode="zone" class="${this._mode === "zone" ? "on" : ""}">Edit zone</button>
-      <button data-mode="orient" class="${this._mode === "orient" ? "on" : ""}">Orient head</button>
-      <button data-mode="obstacle" class="${this._mode === "obstacle" ? "on" : ""}">Draw obstacle</button>
+    tb.innerHTML = `${m("select", "Select")}${m("head", "Place head")}
+      <select id="assign" title="assign a zone number to the selected head" ${sh ? "" : "disabled"}>${aopts}</select>
+      ${m("boundary", "Draw boundary")}${m("zone", "Edit zone")}${m("orient", "Orient head")}${m("obstacle", "Draw obstacle")}
       <select id="obstype" title="obstacle type"><option value="house">House</option><option value="bed">Bed</option><option value="patio">Patio</option><option value="other">Other</option></select>
-      <button id="finishobs">Finish shape</button>
-      <select id="zonesel">${opts || '<option value="">(no heads)</option>'}</select>
+      <button id="finish">Finish shape</button>
+      <select id="zonesel">${opts || '<option value="">(no zones)</option>'}</select>
       <button id="auto">Auto-layout</button><button id="fit">Fit</button>
-      <select id="profsel" title="load a profile"><option value="">Profile: ${this._esc(this._activeName())}</option>${(this._map.profiles||[]).map((p)=>`<option value="${p.id}">Load: ${this._esc(p.name)}</option>`).join("")}</select>
+      <select id="profsel" title="load a profile"><option value="">Profile: ${this._esc(this._activeName())}</option>${(this._map.profiles || []).map((p) => `<option value="${p.id}">Load: ${this._esc(p.name)}</option>`).join("")}</select>
       <span class="spacer"></span>
       <label class="muted" style="font-size:12px">sat URL <input id="saturl" placeholder="https://.../{z}/{x}/{y}?key={key}" style="width:150px" value="${this._esc(sat.url || "")}"></label>
       <input id="satkey" placeholder="key" style="width:70px" value="${this._esc(sat.key || "")}">
       <button id="save" class="save">${this._saveMsg || (this._dirty ? "Save*" : "Save")}</button>`;
-    tb.querySelectorAll("button[data-mode]").forEach((b) => b.addEventListener("click", () => { if (this._mode === "obstacle" && b.dataset.mode !== "obstacle") this._curObs = null; this._mode = b.dataset.mode; this._renderMapToolbar(); this._redraw(); }));
+    tb.querySelectorAll("button[data-mode]").forEach((b) => b.addEventListener("click", () => {
+      if (b.dataset.mode !== this._mode) { this._curObs = null; this._curBound = null; }
+      this._mode = b.dataset.mode; this._renderMapToolbar(); this._redraw();
+    }));
+    const as = tb.querySelector("#assign");
+    if (as) as.addEventListener("change", () => { if (as.value === "") return; this._assignZone(as.value === "none" ? null : parseInt(as.value, 10)); });
     const zs = tb.querySelector("#zonesel");
-    if (zs) zs.addEventListener("change", () => { this._selZone = parseInt(zs.value, 10); this._mode = "zone"; this._renderMapToolbar(); this._redraw(); });
+    if (zs) zs.addEventListener("change", () => { const n = parseInt(zs.value, 10); this._selectHead(this._map.heads.find((h) => h.zone === n)); this._mode = "zone"; this._renderMapToolbar(); this._redraw(); });
     const ot = tb.querySelector("#obstype"); if (ot) { ot.value = this._obsType || "house"; ot.addEventListener("change", () => { this._obsType = ot.value; }); }
-    const fo = tb.querySelector("#finishobs"); if (fo) fo.addEventListener("click", () => { if (this._curObs != null && (this._map.obstacles[this._curObs].points.length < 3)) this._map.obstacles.splice(this._curObs, 1); this._curObs = null; this._redraw(); });
+    tb.querySelector("#finish").addEventListener("click", () => this._finishShape());
     tb.querySelector("#auto").addEventListener("click", () => this._autoLayout());
     const ps = tb.querySelector("#profsel"); if (ps) ps.addEventListener("change", () => { if (ps.value) this._loadProfile(ps.value); });
     tb.querySelector("#fit").addEventListener("click", () => this._fit());
@@ -521,16 +590,19 @@ class WatershedPanel extends HTMLElement {
   }
   _setHint() {
     const h = this.shadowRoot.getElementById("hint"); if (!h) return;
+    const sh = this._selHeadObj();
+    const z = this._selZone != null ? "Zone " + this._selZone : "(click a head with a zone number)";
     const map = {
-      select: "Drag heads, boundary points, or the selected zone's vertices. Click a head to edit its zone. Double-click to delete.",
-      head: "Click the map to drop a sprinkler head (next zone number).",
-      boundary: "Click to add yard-boundary points; drag to adjust; double-click a point to remove.",
-      zone: `Editing ${this._selZone ? "Zone " + this._selZone : "(pick a zone / click a head)"}. Click to add a vertex, drag to move, double-click to delete. Dashed ring = ${MAX_THROW_FT} ft throw.`,
-      orient: `Orient a head: click it, then drag the amber handle to where its stream points at startup (its angle-zero). ${this._selZone ? "Zone " + this._selZone + " selected." : "Click a head."}`,
-      obstacle: `Drawing a ${this._obsType || "house"} no-spray area. Click to add points; "Finish shape" to complete and start another. Auto-layout clips zones around these. Toggle layers (top-right) to show/hide.`,
+      select: "Drag heads or any point to move it; double-click a point or head to delete it. Click a head to select it.",
+      head: "Click the map to drop a head. It starts unnumbered (?) — then pick its zone in the “Assign zone” menu.",
+      boundary: "Click to add points to this yard area; “Finish shape” closes it so you can start another (for yards in separate pieces). Drag points to adjust; double-click to remove.",
+      zone: `Editing ${z}. Click to add a vertex, drag to move, double-click to delete. Dashed ring = ${MAX_THROW_FT} ft throw.`,
+      orient: `Orient a head: click it, then drag the amber handle to where its stream points at startup. ${sh ? "Head selected." : "Click a head."}`,
+      obstacle: `Drawing a ${this._obsType || "house"} no-spray area. Click to add points; “Finish shape” completes it. Auto-layout clips zones around these.`,
     };
     let t = map[this._mode] || "";
-    if (this._mode === "zone" && this._selZone) t += `  Points ${(this._map.zones[this._selZone] || []).length} / ${MAX_POINTS}.`;
+    if (sh && sh.zone == null && this._mode !== "head") t = "Selected head has no zone number — pick one in “Assign zone”. " + t;
+    if (this._mode === "zone" && this._selZone != null) t += `  Points ${(this._map.zones[this._selZone] || []).length} / ${MAX_POINTS}.`;
     h.textContent = t;
   }
   _esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }

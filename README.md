@@ -6,9 +6,9 @@ API — no cloud account required for anything here.
 
 > **Not affiliated with Irrigreen, Inc.** Watershed is an independent, community-built project for owners of Irrigreen controllers. "Irrigreen" is used only to describe compatibility. Use it with your own equipment and account.
 
-> **Status: v0.7 — geo map editor with auto-layout, obstacles, orientation, and swappable profiles.** Live visibility
+> **Status: v0.8 — geo map editor with multi-area yards, assign-after-placement heads, auto-layout, obstacles, orientation, and swappable profiles.** Live visibility
 > (zones, schedules, run state, diagnostics), plus a real map (Leaflet) centered on
-> your HA home: place heads, draw the yard boundary, edit zone polygons, and
+> your HA home: place heads, draw one or more yard areas, edit zone polygons, and
 > auto-generate coverage zones. Saved in Home Assistant.
 > Control — starting/stopping zones, timed runs, the coverage scheduler, profile
 > swapping — is the next phase and is validated on live hardware before it ships.
@@ -33,10 +33,16 @@ A **Watershed** entry appears in the sidebar.
 - **Map & editor** — a real geographic map (Leaflet) centered on your Home
   Assistant home location. **OpenStreetMap** base layer by default; **satellite is
   opt-in** (built-in Esri layer, or paste your own keyed provider URL). Place
-  sprinkler heads on your actual yard, draw the yard boundary, edit each zone's
+  sprinkler heads on your actual yard — heads drop **unassigned** ("?") and you pick
+  their zone number afterwards from the list (picking a number already in use swaps
+  the two heads). Draw **one or more yard areas** for yards that aren't contiguous
+  (front/back/side strips: "Finish shape" closes one, then keep clicking to start the
+  next); each head is clipped to the area it stands in. Drag any boundary, obstacle
+  or zone point to adjust it; double-click a point to delete it. Edit each zone's
   polygon (draggable vertices, 50-point / 36-ft limits, throw ring), and
   **auto-generate coverage zones** (nearest-head territories clipped to throw and
-  the boundary, point-reduced with straight-edge reinforcement), and **orient each
+  its yard area, point-reduced with straight-edge reinforcement; only numbered heads
+  get zones), and **orient each
   head** (drag a handle to the real direction its stream points at startup) so the
   map frame can later be registered to the controller's angle-zero. Mark **no-spray
   obstacles** (house, beds, patio) that auto-layout clips zones around, and toggle

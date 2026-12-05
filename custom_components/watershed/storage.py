@@ -20,7 +20,7 @@ STORAGE_VERSION = 1
 def _default_map() -> dict[str, Any]:
     return {
         "heads": [],        # [{zone, x, y}] in feet
-        "boundary": [],     # [{x, y}] in feet
+        "boundaries": [],   # [{points: [{lat, lng}]}] - one or more yard areas
         "zones": {},        # {zone: [{x, y}, ...]} polygon vertices in feet
         "background": {"type": "grid", "url": "", "width_ft": 120},
         "updated": None,
