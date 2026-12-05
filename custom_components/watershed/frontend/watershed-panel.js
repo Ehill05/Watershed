@@ -151,6 +151,7 @@ class WatershedPanel extends HTMLElement {
         .hd{width:22px;height:22px;border-radius:50%;background:var(--amber);color:#1b222a;font:700 12px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid #1b222a;box-shadow:0 0 0 1px #0007;}
         .hd.sel{border-color:var(--teal);box-shadow:0 0 0 2px var(--teal);}
         .vtx{width:12px;height:12px;border-radius:50%;background:#0b1013;border:2px solid var(--teal);}
+        .ohandle{width:14px;height:14px;border-radius:50%;background:var(--amber);border:2px solid #1b222a;}
         .bvtx{width:11px;height:11px;border-radius:50%;background:#0b1013;border:2px solid var(--blue);}
         .leaflet-container{background:#0b1013;font-family:inherit;}
       </style>
@@ -235,6 +236,18 @@ class WatershedPanel extends HTMLElement {
     return { lat: +lat.toFixed(7), lng: +lng.toFixed(7) };
   }
 
+  _dest(lat, lng, bearingDeg, distFt) {
+    const br = bearingDeg * Math.PI / 180;
+    const dN = Math.cos(br) * distFt / FT_PER_M, dE = Math.sin(br) * distFt / FT_PER_M;
+    return { lat: lat + dN / M_PER_DEG, lng: lng + dE / (M_PER_DEG * Math.cos(lat * Math.PI / 180)) };
+  }
+  _bearing(fromLat, fromLng, toLat, toLng) {
+    const dN = (toLat - fromLat) * M_PER_DEG;
+    const dE = (toLng - fromLng) * M_PER_DEG * Math.cos(fromLat * Math.PI / 180);
+    let b = Math.atan2(dE, dN) * 180 / Math.PI; if (b < 0) b += 360;
+    return +b.toFixed(1);
+  }
+
   async _renderMap(body) {
     if (!this._map) { body.innerHTML = `<div class="muted">Loading map...</div>`; return; }
     body.innerHTML = `<div id="tb"></div><div class="hint" id="hint"></div><div id="lmap"></div>
@@ -312,16 +325,37 @@ class WatershedPanel extends HTMLElement {
     // throw ring around selected head
     const sh = this._map.heads.find((h) => h.zone === this._selZone);
     if (this._mode === "zone" && sh) L.circle([sh.lat, sh.lng], { radius: MAX_THROW_FT / FT_PER_M, color: "#E0A33C", weight: 1.5, dashArray: "4 4", fill: false, opacity: 0.6 }).addTo(this._lRing);
+    // heading arrow + (in orient mode) draggable handle for the selected head
+    const oh = this._map.heads.find((h) => h.zone === this._selZone);
+    if (oh && (this._mode === "orient" || typeof oh.heading === "number")) {
+      const hd = typeof oh.heading === "number" ? oh.heading : 0;
+      const end = this._dest(oh.lat, oh.lng, hd, MAX_THROW_FT * 0.6);
+      L.polyline([[oh.lat, oh.lng], [end.lat, end.lng]], { color: "#E0A33C", weight: 2 }).addTo(this._lRing);
+      if (this._mode === "orient") {
+        const hm = L.marker([end.lat, end.lng], { draggable: true, icon: L.divIcon({ className: "", html: '<div class="ohandle"></div>', iconSize: [14, 14], iconAnchor: [7, 7] }) }).addTo(this._lRing);
+        hm.on("drag", (ev) => { const ll = ev.target.getLatLng(); oh.heading = this._bearing(oh.lat, oh.lng, ll.lat, ll.lng); this._dirty = true; this._lRing.clearLayers(); this._redrawHeading(oh); });
+        hm.on("dragend", () => this._redraw());
+      }
+    }
     // heads
     for (const h of this._map.heads) {
       const sel = h.zone === this._selZone;
       const mk = L.marker([h.lat, h.lng], { draggable: true, icon: L.divIcon({ className: "", html: `<div class="hd ${sel ? "sel" : ""}">${h.zone}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(this._lHeads);
       mk.on("drag", (ev) => { const ll = ev.target.getLatLng(); h.lat = +ll.lat.toFixed(7); h.lng = +ll.lng.toFixed(7); this._dirty = true; this._lRing.clearLayers(); if (this._mode === "zone" && sel) L.circle([h.lat, h.lng], { radius: MAX_THROW_FT / FT_PER_M, color: "#E0A33C", weight: 1.5, dashArray: "4 4", fill: false, opacity: 0.6 }).addTo(this._lRing); });
-      mk.on("click", (ev) => { L.DomEvent.stop(ev); this._selZone = h.zone; this._mode = "zone"; this._redraw(); this._renderMapToolbar(); });
+      mk.on("click", (ev) => { L.DomEvent.stop(ev); this._selZone = h.zone; if (this._mode !== "orient") this._mode = "zone"; this._redraw(); this._renderMapToolbar(); });
       mk.on("dblclick", (ev) => { L.DomEvent.stop(ev); this._map.heads = this._map.heads.filter((x) => x.zone !== h.zone); delete this._map.zones[h.zone]; if (this._selZone === h.zone) this._selZone = null; this._dirty = true; this._redraw(); this._renderMapToolbar(); });
     }
     this._setHint();
     const sv = this.shadowRoot.getElementById("save"); if (sv) sv.textContent = this._saveMsg || (this._dirty ? "Save*" : "Save");
+  }
+  _redrawHeading(oh) {
+    const L = window.L; const hd = typeof oh.heading === "number" ? oh.heading : 0;
+    const end = this._dest(oh.lat, oh.lng, hd, MAX_THROW_FT * 0.6);
+    L.polyline([[oh.lat, oh.lng], [end.lat, end.lng]], { color: "#E0A33C", weight: 2 }).addTo(this._lRing);
+    const hm = L.marker([end.lat, end.lng], { draggable: true, icon: L.divIcon({ className: "", html: '<div class="ohandle"></div>', iconSize: [14, 14], iconAnchor: [7, 7] }) }).addTo(this._lRing);
+    hm.on("drag", (ev) => { const ll = ev.target.getLatLng(); oh.heading = this._bearing(oh.lat, oh.lng, ll.lat, ll.lng); this._dirty = true; this._lRing.clearLayers(); this._redrawHeading(oh); });
+    hm.on("dragend", () => this._redraw());
+    const h = this.shadowRoot.getElementById("hint"); if (h) h.textContent = `Orienting Zone ${oh.zone}: heading ${hd.toFixed(0)}\u00b0 (drag the handle to where the head points at startup).`;
   }
   _redrawBoundaryPoly() { this._redraw(); }
   _redrawZonePoly() { this._redraw(); }
@@ -349,6 +383,7 @@ class WatershedPanel extends HTMLElement {
     tb.className = "tools";
     tb.innerHTML = `${m("select", "Select")}${m("head", "Place head")}${m("boundary", "Draw boundary")}
       <button data-mode="zone" class="${this._mode === "zone" ? "on" : ""}">Edit zone</button>
+      <button data-mode="orient" class="${this._mode === "orient" ? "on" : ""}">Orient head</button>
       <select id="zonesel">${opts || '<option value="">(no heads)</option>'}</select>
       <button id="auto">Auto-layout</button><button id="fit">Fit</button>
       <span class="spacer"></span>
@@ -373,6 +408,7 @@ class WatershedPanel extends HTMLElement {
       head: "Click the map to drop a sprinkler head (next zone number).",
       boundary: "Click to add yard-boundary points; drag to adjust; double-click a point to remove.",
       zone: `Editing ${this._selZone ? "Zone " + this._selZone : "(pick a zone / click a head)"}. Click to add a vertex, drag to move, double-click to delete. Dashed ring = ${MAX_THROW_FT} ft throw.`,
+      orient: `Orient a head: click it, then drag the amber handle to where its stream points at startup (its angle-zero). ${this._selZone ? "Zone " + this._selZone + " selected." : "Click a head."}`,
     };
     let t = map[this._mode] || "";
     if (this._mode === "zone" && this._selZone) t += `  Points ${(this._map.zones[this._selZone] || []).length} / ${MAX_POINTS}.`;
