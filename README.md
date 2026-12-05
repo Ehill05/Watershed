@@ -6,7 +6,7 @@ API — no cloud account required for anything here.
 
 > **Not affiliated with Irrigreen, Inc.** Watershed is an independent, community-built project for owners of Irrigreen controllers. "Irrigreen" is used only to describe compatibility. Use it with your own equipment and account.
 
-> **Status: v0.12 — yard-map home screen, zone pages and settings; reads your real zone shapes from the controller; geo map editor with multi-area yards, assign-after-placement heads, auto-layout, obstacles, orientation, and swappable profiles.** Live visibility
+> **Status: v0.13 — yard-map home screen, zone pages and settings; reads your real zone shapes from the controller; geo map editor with multi-area yards, assign-after-placement heads, auto-layout, obstacles, orientation, and swappable profiles.** Live visibility
 > (zones, schedules, run state, diagnostics), plus a real map (Leaflet) centered on
 > your HA home: place heads, draw one or more yard areas, edit zone polygons, and
 > auto-generate coverage zones. Saved in Home Assistant.
@@ -42,6 +42,10 @@ download a copy. Restoring it to the controller arrives with the control phase
 - **Yard** (home): the map at half width with a status box beside it (watering
   or idle, last run, rain/freeze sensor, errors, every zone's status). Zones are
   coloured by live status; click a zone or head for a summary and its zone page.
+- **Demo run**: on the Yard view, a Demo run button sweeps through the zones as if
+  watering — each zone lights up with an animated spray fan from its head, with a
+  speed slider — plus a Build animation that draws the zones in. Visual only; it
+  sends nothing to the controller. Good for seeing the layout at a glance.
 - **Map editor**: the full-size map with the editing tools. Pick what to edit
   (Yard areas, Obstacles, Heads, Zones) and only that step's tools and points
   appear. *Load all controller shapes* places every zone's stored outline on its

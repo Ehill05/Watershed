@@ -106,7 +106,7 @@ class WatershedPanel extends HTMLElement {
     catch (e) { this._error = (e && e.message) || "Couldn't reach the controller."; }
     this._updateHeader();
     if (this._tab === "zones" || this._tab === "schedule") this._renderBody();
-    else if (this._tab === "yard") { this._renderStatus(); this._redraw(); this._renderZoneInfo(); }
+    else if (this._tab === "yard") { this._renderStatus(); if (!this._anim) { this._redraw(); this._renderZoneInfo(); } }
   }
   _settings() { return this._map && this._map.settings ? this._map.settings : DEFAULT_SETTINGS; }
   async _loadMap() {
@@ -204,6 +204,8 @@ class WatershedPanel extends HTMLElement {
         .zinfo{margin-top:10px;}
         .yard{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start;} @media (max-width:860px){.yard{grid-template-columns:1fr;}}
         #lmap.small{height:440px;}
+        .demobar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 0;}
+        .demobar input[type=range]{accent-color:var(--teal);}
         .zline{display:flex;align-items:center;gap:8px;font-size:13px;padding:4px 2px;cursor:pointer;border-radius:6px;} .zline:hover{background:#1d2a33;} .zline span:last-child{margin-left:auto;}
         .zpage{display:grid;grid-template-columns:minmax(260px,360px) 1fr;gap:14px;} @media (max-width:760px){.zpage{grid-template-columns:1fr;}}
         .back{background:none;border:0;color:var(--teal);cursor:pointer;font-size:13px;padding:0;margin-bottom:10px;}
@@ -224,7 +226,7 @@ class WatershedPanel extends HTMLElement {
   _goTab(t) {
     if (t === this._tab) return;
     if (this._tab === "editor" && this._dirty && !confirm("You have unsaved map changes. Leave the editor anyway? (They stay until you reload; Save keeps them.)")) return;
-    if ((this._tab === "yard" || this._tab === "editor") && this._lmap) { this._finishShape(true); this._lmap.remove(); this._lmap = null; }
+    if ((this._tab === "yard" || this._tab === "editor") && this._lmap) { this._stopAnim(); this._finishShape(true); this._lmap.remove(); this._lmap = null; }
     this._tab = t; if (t !== "zones") this._zonePage = null;
     this._renderNav(); this._renderBody();
   }
@@ -546,13 +548,13 @@ class WatershedPanel extends HTMLElement {
   async _renderMap(body) {
     if (!this._map) { body.innerHTML = `<div class="muted">Loading map...</div>`; return; }
     if (!this._edit) {
-      body.innerHTML = `<div class="yard"><div><div class="layers" id="layers"></div><div id="lmap" class="small"></div><div class="zinfo" id="zinfo"></div></div>
+      body.innerHTML = `<div class="yard"><div><div class="layers" id="layers"></div><div id="lmap" class="small"></div><div class="demobar" id="demobar"></div><div class="zinfo" id="zinfo"></div></div>
         <div class="card ystat" id="status"></div></div>`;
     } else {
       body.innerHTML = `<div id="tb"></div><div class="layers" id="layers"></div><div class="hint" id="hint"></div><div id="lmap"></div>
         <div class="note">Your layout is saved in Home Assistant, not on the controller.</div>`;
     }
-    this._applyMode(); this._renderStatus(); this._renderMapToolbar(); this._renderLayers();
+    this._applyMode(); this._renderStatus(); this._renderMapToolbar(); this._renderLayers(); this._renderDemoBar();
     try { await this._ensureLeaflet(); } catch (e) { this.shadowRoot.getElementById("lmap").innerHTML = `<div class="err">Map library failed to load.</div>`; return; }
     this._initMap();
   }
@@ -633,6 +635,7 @@ class WatershedPanel extends HTMLElement {
     this._applyBase();
     this._lBound = L.layerGroup(); this._lObstacles = L.layerGroup(); this._lZones = L.layerGroup(); this._lHeads = L.layerGroup();
     this._lRing = L.layerGroup().addTo(map);
+    this._lAnim = L.layerGroup().addTo(map);
     this._applyLayers();
     map.on("click", (e) => this._mapClick(e));
     setTimeout(() => { map.invalidateSize(); this._fit(); this._redraw(); }, 60);
@@ -710,9 +713,120 @@ class WatershedPanel extends HTMLElement {
     return mk;
   }
 
+  /* ---------- build + demo-run animations (visual only) ---------- */
+  _zoneHead(n) { return this._map.heads.find((h) => h.zone === n) || null; }
+  _animZones() {
+    return this._map.heads.filter((h) => h.zone != null && (this._map.zones[h.zone] || []).length > 2)
+      .map((h) => h.zone).sort((a, b) => a - b);
+  }
+  _stopAnim() {
+    if (this._anim && this._anim.raf) cancelAnimationFrame(this._anim.raf);
+    this._anim = null;
+    if (this._lAnim) this._lAnim.clearLayers();
+  }
+  _renderDemoBar() {
+    const el = this.shadowRoot.getElementById("demobar"); if (!el || !this._map) return;
+    if (!this._animZones().length) { el.innerHTML = `<span class="lbl">Assign zones and shapes to preview a run.</span>`; return; }
+    const playing = !!(this._anim && this._anim.demo && this._anim.playing);
+    const sp = (this._anim && this._anim.speed) || this._demoSpeedSaved || 1;
+    el.innerHTML = `<button class="chip ${playing ? "on" : ""}" id="demoPlay">${playing ? "⏸ Pause demo" : "▶ Demo run"}</button>
+      <button class="chip" id="demoBuild">↻ Build animation</button>
+      <span class="lbl">Speed</span>
+      <input type="range" id="demoSpeed" min="0.25" max="4" step="0.25" value="${sp}" style="width:120px">
+      <span class="lbl" id="demoSpeedVal">${sp}×</span>
+      <span class="lbl" id="demozone" style="margin-left:auto"></span>`;
+    el.querySelector("#demoPlay").addEventListener("click", () => this._toggleDemo());
+    el.querySelector("#demoBuild").addEventListener("click", () => this._animateBuild());
+    const s = el.querySelector("#demoSpeed");
+    s.addEventListener("input", () => {
+      this._demoSpeedSaved = parseFloat(s.value);
+      if (this._anim) this._anim.speed = this._demoSpeedSaved;
+      const v = this.shadowRoot.getElementById("demoSpeedVal"); if (v) v.textContent = this._demoSpeedSaved + "×";
+    });
+  }
+  _animateBuild() {
+    if (!this._lmap) return;
+    this._stopAnim(); this._redraw(); this._renderDemoBar();
+    const polys = this._animZones().map((n) => this._zonePolys[n]).filter(Boolean);
+    if (!polys.length) return;
+    const base = polys.map((p) => (p.options.fillOpacity != null ? p.options.fillOpacity : 0.12));
+    polys.forEach((p) => p.setStyle({ fillOpacity: 0, opacity: 0 }));
+    const dur = 440, stagger = 150, t0 = performance.now();
+    const step = (now) => {
+      let done = true;
+      polys.forEach((p, i) => {
+        const e = now - t0 - i * stagger;
+        const k = e <= 0 ? 0 : e >= dur ? 1 : e / dur;
+        if (k < 1) done = false;
+        const pop = 1 - Math.abs(0.5 - k) * 2;
+        p.setStyle({ fillOpacity: base[i] * k, opacity: 0.25 + 0.75 * k, weight: 2 + 2.5 * pop });
+      });
+      if (done) { this._anim = null; this._redraw(); }
+      else this._anim = { build: true, raf: requestAnimationFrame(step) };
+    };
+    this._anim = { build: true, raf: requestAnimationFrame(step) };
+  }
+  _toggleDemo() {
+    if (this._anim && this._anim.demo) { this._stopAnim(); this._redraw(); this._renderDemoBar(); return; }
+    this._startDemo();
+  }
+  _startDemo() {
+    if (!this._lmap) return;
+    this._stopAnim(); this._redraw();
+    const zones = this._animZones();
+    if (!zones.length) return;
+    this._anim = { demo: true, playing: true, zones, idx: 0, zoneTime: 0, speed: this._demoSpeedSaved || 1,
+                   last: performance.now(), curIdx: -1, cur: null, raf: null };
+    this._renderDemoBar();
+    this._demoFrame();
+  }
+  _demoCur(n) {
+    const h = this._zoneHead(n), sh = this._ctrlShape(h);
+    let spanMin = 0, spanMax = 360, R = MAX_THROW_FT, hd = 0;
+    if (h && sh && sh.points.length) {
+      const angs = sh.points.map((q) => q.angle_deg);
+      spanMin = Math.min(...angs); spanMax = Math.max(...angs);
+      R = Math.max(...sh.points.map((q) => q.dist_ft));
+      hd = typeof h.heading === "number" ? h.heading : 0;
+    }
+    return { h, spanMin, spanMax, R, hd };
+  }
+  _demoFrame() {
+    const a = this._anim; if (!a || !a.demo || !a.playing) return;
+    const L = window.L, now = performance.now(), dt = Math.min(0.05, (now - a.last) / 1000); a.last = now;
+    const sp = a.speed || 1, dwell = 4.5;
+    a.zoneTime += dt * sp;
+    if (a.zoneTime > dwell) { a.zoneTime = 0; a.idx = (a.idx + 1) % a.zones.length; }
+    const n = a.zones[a.idx];
+    if (a.curIdx !== a.idx) { a.cur = this._demoCur(n); a.curIdx = a.idx; }
+    const c = a.cur;
+    for (const [zn, poly] of Object.entries(this._zonePolys)) {
+      const active = +zn === n;
+      poly.setStyle(active
+        ? { color: "#5fbf2f", fillColor: "#5fbf2f", fillOpacity: 0.26 + 0.16 * (0.5 + 0.5 * Math.sin(now / 160)), weight: 3 }
+        : { color: "#35D0A5", fillColor: "#35D0A5", fillOpacity: 0.05, weight: 1.5 });
+    }
+    this._lAnim.clearLayers();
+    if (c && c.h) {
+      const t = a.zoneTime / 2.2, pingpong = 1 - Math.abs((t % 2) - 1);
+      const ang = c.hd + c.spanMin + pingpong * (c.spanMax - c.spanMin);
+      for (let k = -3; k <= 3; k++) {
+        const aa = ang + k * 4, r = c.R * (0.6 + 0.06 * (3 - Math.abs(k)));
+        const end = this._dest(c.h.lat, c.h.lng, aa, r);
+        L.polyline([[c.h.lat, c.h.lng], [end.lat, end.lng]],
+          { color: "#cfe9ff", weight: k === 0 ? 2.5 : 1.3, opacity: 0.22 + (k === 0 ? 0.4 : 0.16), interactive: false }).addTo(this._lAnim);
+      }
+      L.circleMarker([c.h.lat, c.h.lng], { radius: 4, color: "#eaf6ff", fillColor: "#cfe9ff", fillOpacity: 1, weight: 1, interactive: false }).addTo(this._lAnim);
+    }
+    const lbl = this.shadowRoot.getElementById("demozone");
+    if (lbl) lbl.textContent = "💧 " + n + ". " + this._zoneMeta(n).name;
+    a.raf = requestAnimationFrame(() => this._demoFrame());
+  }
+
   _redraw() {
     const L = window.L, map = this._lmap; if (!L || !map) return;
     this._lHeads.clearLayers(); this._lBound.clearLayers(); this._lZones.clearLayers(); this._lObstacles.clearLayers(); this._lRing.clearLayers();
+    this._zonePolys = {}; if (this._lAnim && !(this._anim && this._anim.demo)) this._lAnim.clearLayers();
     const editing = (m) => this._edit && this._mode === m;
     this._fitPoly = null; this._fitHandle = null;
     // obstacles (no-spray)
@@ -739,6 +853,7 @@ class WatershedPanel extends HTMLElement {
       const fitting = sel && this._isFitting();
       const drawn = fitting ? this._ctrlShapeLL(this._selHeadObj()) : poly;
       const shape = L.polygon(drawn.map((p) => [p.lat, p.lng]), { color: on ? "#5fbf2f" : "#35D0A5", weight: sel ? 3 : 2, fillOpacity: on ? 0.35 : (sel ? 0.2 : 0.08) }).addTo(this._lZones);
+      this._zonePolys[n] = shape;
       shape.bindTooltip(`${n}. ${this._esc(this._zoneMeta(n).name)}${on ? " — watering" : ""}`, { sticky: true });
       if (!this._edit || this._mode === "zone") shape.on("click", (ev) => {
         L.DomEvent.stop(ev); const h = this._map.heads.find((x) => x.zone === n);
