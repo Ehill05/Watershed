@@ -10,18 +10,20 @@ from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN, PANEL_ICON, PANEL_TITLE, PANEL_URL
 
-_PANEL_JS_URL = "/watershed_panel/watershed-panel.js"
+_PANEL_BASE = "/watershed_panel"
+_PANEL_JS_URL = _PANEL_BASE + "/watershed-panel.js"
 
 
 async def async_register_panel(hass: HomeAssistant) -> None:
-    """Serve the panel JS and add the sidebar entry (once)."""
+    """Serve the panel assets and add the sidebar entry (once)."""
     store = hass.data.setdefault(DOMAIN, {})
     if store.get("panel_registered"):
         return
 
-    js_path = os.path.join(os.path.dirname(__file__), "frontend", "watershed-panel.js")
+    frontend_dir = os.path.join(os.path.dirname(__file__), "frontend")
+    # Serve the whole frontend dir so the panel JS and vendored Leaflet are available.
     await hass.http.async_register_static_paths(
-        [StaticPathConfig(_PANEL_JS_URL, js_path, cache_headers=False)]
+        [StaticPathConfig(_PANEL_BASE, frontend_dir, cache_headers=False)]
     )
     await panel_custom.async_register_panel(
         hass,

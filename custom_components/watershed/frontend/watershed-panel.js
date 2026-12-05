@@ -1,95 +1,132 @@
 /*
- * Watershed sidebar panel - a dependency-free web component.
+ * Watershed sidebar panel - dependency-free web component (vendored Leaflet).
  *
- * HA sets `hass`, `narrow`, `route`, `panel` on this element. Views:
- *   - Dashboard: controller + zones + run state (live, read-only)
- *   - Schedule:  the controller's schedules (read-only)
- *   - Map:       an offline map editor - place sprinkler heads in feet, draw the
- *                yard boundary, and edit each zone's polygon (50-point / 36-ft
- *                limits). Pan/zoom, optional background image, saved in HA.
- *   - Profiles:  placeholder for swappable zone-shape sets.
+ * Views: Dashboard, Schedule (live, read-only), Map & editor (Leaflet), Profiles.
  *
- * The map data is the user's own design (not the controller's) and persists via
- * the watershed/get_map and watershed/save_map WebSocket commands. No build step.
+ * The Map view is a real geo map centered on your Home Assistant home location.
+ * Base layer is OpenStreetMap; satellite (Esri, or your own keyed provider) is an
+ * opt-in layer. You place sprinkler heads, draw the yard boundary, edit each zone's
+ * polygon, and auto-generate coverage zones. Head/boundary/zone coordinates are
+ * stored as lat/lng (your own design data) and projected to feet for the throw and
+ * auto-layout math. Nothing here talks to the controller.
  */
 
-const MAX_POINTS = 50;      // controller limit (from /system/info)
-const MAX_THROW_FT = 36;    // user's heads
-const MAX_ZONES = 16;
+const MAX_POINTS = 50, MAX_THROW_FT = 36, MAX_ZONES = 16;
+const FT_PER_M = 3.28084, M_PER_DEG = 111320;
+const OSM_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+const ESRI_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
+
+/* ---- auto-layout geometry (works in planar feet) ---- */
+const AL = {
+  rayToSeg(ox, oy, dx, dy, ax, ay, bx, by) {
+    const ex = bx - ax, ey = by - ay, den = dx * ey - dy * ex;
+    if (Math.abs(den) < 1e-12) return Infinity;
+    const t = ((ax - ox) * ey - (ay - oy) * ex) / den, s = ((ax - ox) * dy - (ay - oy) * dx) / den;
+    return (t > 1e-9 && s >= -1e-9 && s <= 1 + 1e-9) ? t : Infinity;
+  },
+  rayToPoly(ox, oy, dx, dy, poly) {
+    let m = Infinity;
+    for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; m = Math.min(m, AL.rayToSeg(ox, oy, dx, dy, a.x, a.y, b.x, b.y)); }
+    return m;
+  },
+  perp(p, a, b) { const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1e-9; return Math.abs((p.x - a.x) * dy - (p.y - a.y) * dx) / L; },
+  rdp(pts, tol) {
+    if (pts.length < 3) return pts.slice();
+    let dm = 0, idx = 0;
+    for (let i = 1; i < pts.length - 1; i++) { const d = AL.perp(pts[i], pts[0], pts[pts.length - 1]); if (d > dm) { dm = d; idx = i; } }
+    if (dm > tol) { const l = AL.rdp(pts.slice(0, idx + 1), tol), r = AL.rdp(pts.slice(idx), tol); return l.slice(0, -1).concat(r); }
+    return [pts[0], pts[pts.length - 1]];
+  },
+  reinforce(ring, maxEdge, cap) {
+    let out = ring.slice(), changed = true;
+    while (changed && out.length < cap) {
+      changed = false; const next = [];
+      for (let i = 0; i < out.length; i++) {
+        const a = out[i], b = out[(i + 1) % out.length]; next.push(a);
+        if (Math.hypot(b.x - a.x, b.y - a.y) > maxEdge && next.length + 1 < cap) { next.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }); changed = true; }
+      }
+      out = next;
+    }
+    return out;
+  },
+  zoneFor(h, heads, boundary) {
+    const samples = [];
+    for (let deg = 0; deg < 360; deg += 2) {
+      const th = deg * Math.PI / 180, dx = Math.cos(th), dy = Math.sin(th);
+      let r = MAX_THROW_FT;
+      if (boundary && boundary.length >= 3) r = Math.min(r, AL.rayToPoly(h.x, h.y, dx, dy, boundary));
+      for (const j of heads) {
+        if (j === h) continue;
+        const proj = dx * (j.x - h.x) + dy * (j.y - h.y);
+        if (proj > 1e-6) { const d2 = (j.x - h.x) ** 2 + (j.y - h.y) ** 2; r = Math.min(r, d2 / (2 * proj)); }
+      }
+      if (r > 0.2 && isFinite(r)) samples.push({ x: h.x + dx * r, y: h.y + dy * r });
+    }
+    if (samples.length < 3) return [];
+    let tol = 0.5, ring = AL.rdp(samples, tol);
+    while (ring.length > MAX_POINTS - 2) { tol *= 1.5; ring = AL.rdp(samples, tol); }
+    return AL.reinforce(ring, 8, MAX_POINTS);
+  },
+};
 
 class WatershedPanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this._tab = "dashboard";
-    this._data = null;
-    this._error = null;
-    this._built = false;
-    // map state
-    this._map = null;                       // loaded from HA (or default)
-    this._view = { x: 0, y: 0, w: 120, h: 90 }; // viewBox in feet
-    this._mode = "select";
-    this._selZone = null;
-    this._selVtx = null;
-    this._dirty = false;
-    this._saveMsg = "";
+    this._tab = "dashboard"; this._data = null; this._error = null; this._built = false;
+    this._map = null;            // saved layout {heads,boundary,zones,satellite,center}
+    this._mode = "select"; this._selZone = null;
+    this._lmap = null; this._anchor = null; this._saveMsg = ""; this._dirty = false;
   }
-
-  set hass(hass) {
-    this._hass = hass;
-    if (!this._built) {
-      this._built = true;
-      this._build();
-      this._refresh();
-      this._loadMap();
-      this._timer = setInterval(() => this._refresh(), 10000);
-    }
+  set hass(h) {
+    this._hass = h;
+    if (!this._built) { this._built = true; this._build(); this._refresh(); this._loadMap(); this._timer = setInterval(() => this._refresh(), 10000); }
   }
-  disconnectedCallback() { if (this._timer) clearInterval(this._timer); }
+  disconnectedCallback() { if (this._timer) clearInterval(this._timer); if (this._lmap) { this._lmap.remove(); this._lmap = null; } }
 
   async _refresh() {
     if (!this._hass) return;
-    try {
-      this._data = await this._hass.connection.sendMessagePromise({ type: "watershed/get_data" });
-      this._error = null;
-    } catch (e) { this._error = (e && e.message) || "Couldn't reach the controller."; }
-    if (this._tab === "dashboard" || this._tab === "schedule") this._renderBody();
-    else this._updateHeader();
+    try { this._data = await this._hass.connection.sendMessagePromise({ type: "watershed/get_data" }); this._error = null; }
+    catch (e) { this._error = (e && e.message) || "Couldn't reach the controller."; }
+    if (this._tab === "dashboard" || this._tab === "schedule") this._renderBody(); else this._updateHeader();
   }
-
   async _loadMap() {
-    const def = { heads: [], boundary: [], zones: {}, background: { type: "grid", url: "", width_ft: 120 } };
-    try {
-      this._map = await this._hass.connection.sendMessagePromise({ type: "watershed/get_map" });
-    } catch (e) { this._map = def; }
-    if (!this._map || typeof this._map !== "object") this._map = def;
-    for (const k of ["heads", "boundary"]) if (!Array.isArray(this._map[k])) this._map[k] = [];
-    if (!this._map.zones || typeof this._map.zones !== "object") this._map.zones = {};
-    if (!this._map.background) this._map.background = { type: "grid", url: "", width_ft: 120 };
+    const def = { heads: [], boundary: [], zones: {}, satellite: { provider: "none", url: "", layer: "osm" }, center: null };
+    try { this._map = await this._hass.connection.sendMessagePromise({ type: "watershed/get_map" }); } catch (e) { this._map = def; }
+    const m = this._map = (this._map && typeof this._map === "object") ? this._map : def;
+    for (const k of ["heads", "boundary"]) if (!Array.isArray(m[k])) m[k] = [];
+    if (!m.zones || typeof m.zones !== "object") m.zones = {};
+    if (!m.satellite) m.satellite = def.satellite;
+    // migrate away from any old feet-based schema (heads without lat)
+    m.heads = m.heads.filter((h) => typeof h.lat === "number" && typeof h.lng === "number");
     if (this._tab === "map") this._renderBody();
   }
-
   async _saveMap() {
     this._map.updated = new Date().toISOString();
-    try {
-      await this._hass.connection.sendMessagePromise({ type: "watershed/save_map", map: this._map });
-      this._dirty = false; this._saveMsg = "Saved";
-    } catch (e) { this._saveMsg = "Save failed (kept locally)"; }
-    this._renderMapToolbar();
-    setTimeout(() => { this._saveMsg = ""; this._renderMapToolbar(); }, 2500);
+    try { await this._hass.connection.sendMessagePromise({ type: "watershed/save_map", map: this._map }); this._dirty = false; this._saveMsg = "Saved"; }
+    catch (e) { this._saveMsg = "Save failed (kept locally)"; }
+    this._renderMapToolbar(); setTimeout(() => { this._saveMsg = ""; this._renderMapToolbar(); }, 2500);
+  }
+
+  _ensureLeaflet() {
+    if (window.L) return Promise.resolve();
+    if (this._lfP) return this._lfP;
+    this._lfP = new Promise((res, rej) => {
+      const s = document.createElement("script"); s.src = "/watershed_panel/leaflet/leaflet.js";
+      s.onload = () => res(); s.onerror = () => rej(new Error("leaflet load failed")); document.head.appendChild(s);
+    });
+    return this._lfP;
   }
 
   _build() {
     this.shadowRoot.innerHTML = `
+      <link rel="stylesheet" href="/watershed_panel/leaflet/leaflet.css">
       <style>
-        :host{--bg:#0E1318;--panel:#172029;--line:#263240;--ink:#E8EEF2;--sub:#8CA0AD;
-              --teal:#35D0A5;--green:#5fbf2f;--blue:#4FA8E8;--amber:#E0A33C;
-              display:block;height:100%;background:var(--bg);color:var(--ink);
-              font-family:Inter,Roboto,system-ui,sans-serif;}
+        :host{--bg:#0E1318;--panel:#172029;--line:#263240;--ink:#E8EEF2;--sub:#8CA0AD;--teal:#35D0A5;--green:#5fbf2f;--blue:#4FA8E8;--amber:#E0A33C;
+              display:block;height:100%;background:var(--bg);color:var(--ink);font-family:Inter,Roboto,system-ui,sans-serif;}
         .wrap{max-width:1180px;margin:0 auto;padding:16px 20px 60px;}
         header{display:flex;align-items:center;gap:14px;padding:6px 0 14px;}
-        header h1{font-size:18px;font-weight:700;margin:0;}
-        header .id{color:var(--sub);font-size:13px;}
+        header h1{font-size:18px;font-weight:700;margin:0;} header .id{color:var(--sub);font-size:13px;}
         .pill{margin-left:auto;font-size:12px;padding:4px 10px;border-radius:999px;background:#13241c;color:var(--teal);border:1px solid #1d3a2c;}
         .pill.run{background:#132a16;color:var(--green);}
         nav{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:16px;}
@@ -97,44 +134,25 @@ class WatershedPanel extends HTMLElement {
         nav button.on{color:var(--ink);border-bottom-color:var(--teal);}
         .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px;}
         .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;}
-        .card h3{margin:0 0 4px;font-size:14px;}
-        .card .sub{color:var(--sub);font-size:12px;}
-        .zrow{display:flex;align-items:center;gap:10px;}
-        .dot{width:9px;height:9px;border-radius:50%;background:#394a57;flex:none;}
-        .dot.on{background:var(--green);}
-        .kv{display:flex;justify-content:space-between;font-size:13px;padding:3px 0;}
-        .kv span:last-child{color:var(--sub);}
-        .revs{display:flex;gap:3px;margin-top:6px;}
-        .revs b{font-size:10px;color:var(--sub);width:16px;text-align:center;}
-        .revbar{height:18px;border-radius:3px;background:#1d2a33;display:flex;align-items:flex-end;}
-        .revbar i{display:block;width:100%;background:var(--teal);border-radius:3px;}
-        table{width:100%;border-collapse:collapse;font-size:13px;}
-        th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);}
-        th{color:var(--sub);font-weight:600;}
-        .muted{color:var(--sub);}
-        .note{color:var(--sub);font-size:12px;margin-top:10px;}
-        .err{background:#2a1416;border:1px solid #512;color:#f6a;padding:10px 12px;border-radius:10px;font-size:13px;}
-        /* map */
+        .card h3{margin:0 0 4px;font-size:14px;} .card .sub{color:var(--sub);font-size:12px;}
+        .zrow{display:flex;align-items:center;gap:10px;} .dot{width:9px;height:9px;border-radius:50%;background:#394a57;flex:none;} .dot.on{background:var(--green);}
+        .kv{display:flex;justify-content:space-between;font-size:13px;padding:3px 0;} .kv span:last-child{color:var(--sub);}
+        .revs{display:flex;gap:3px;margin-top:6px;} .revs b{font-size:10px;color:var(--sub);width:16px;text-align:center;}
+        .revbar{height:18px;border-radius:3px;background:#1d2a33;display:flex;align-items:flex-end;} .revbar i{display:block;width:100%;background:var(--teal);border-radius:3px;}
+        table{width:100%;border-collapse:collapse;font-size:13px;} th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);} th{color:var(--sub);font-weight:600;}
+        .muted{color:var(--sub);} .note{color:var(--sub);font-size:12px;margin-top:10px;} .err{background:#2a1416;border:1px solid #512;color:#f6a;padding:10px 12px;border-radius:10px;font-size:13px;}
         .tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;}
         .tools button{background:#1b242d;border:1px solid var(--line);color:var(--ink);padding:6px 11px;border-radius:8px;font-size:13px;cursor:pointer;}
-        .tools button.on{background:#123; border-color:var(--teal);color:var(--teal);}
-        .tools .spacer{flex:1;}
-        .tools select,.tools input{background:#1b242d;border:1px solid var(--line);color:var(--ink);padding:6px 8px;border-radius:8px;font-size:13px;}
-        .tools input.w{width:64px;}
+        .tools button.on{background:#123;border-color:var(--teal);color:var(--teal);}
+        .tools .spacer{flex:1;} .tools select,.tools input{background:#1b242d;border:1px solid var(--line);color:var(--ink);padding:6px 8px;border-radius:8px;font-size:13px;}
         .save{background:#123a2b !important;border-color:#1d5c43 !important;color:var(--teal) !important;}
         .hint{color:var(--sub);font-size:12px;margin:6px 0;}
-        svg.map{width:100%;height:560px;background:#0b1013;border:1px solid var(--line);border-radius:12px;touch-action:none;display:block;}
-        .grid-ln{stroke:#172129;stroke-width:1;vector-effect:non-scaling-stroke;}
-        .bound{fill:rgba(79,168,232,.07);stroke:var(--blue);stroke-width:2;vector-effect:non-scaling-stroke;stroke-dasharray:6 4;}
-        .bvtx{fill:#0b1013;stroke:var(--blue);stroke-width:2;vector-effect:non-scaling-stroke;cursor:grab;}
-        .zpoly{fill:rgba(53,208,165,.14);stroke:var(--teal);stroke-width:2;vector-effect:non-scaling-stroke;}
-        .vtx{fill:#0b1013;stroke:var(--teal);stroke-width:2;vector-effect:non-scaling-stroke;cursor:grab;}
-        .vtx.sel{fill:var(--teal);}
-        .head{fill:var(--amber);stroke:#1b222a;stroke-width:2;vector-effect:non-scaling-stroke;cursor:pointer;}
-        .head.sel{stroke:var(--teal);stroke-width:3;}
-        .throw{fill:none;stroke:var(--amber);stroke-width:1.5;vector-effect:non-scaling-stroke;stroke-dasharray:4 4;opacity:.5;}
-        .hlabel{font:600 12px Inter,sans-serif;fill:#1b222a;text-anchor:middle;dominant-baseline:central;}
-        .readout{font:600 13px Inter,sans-serif;fill:var(--ink);paint-order:stroke;stroke:#000;stroke-width:3px;}
+        #lmap{width:100%;height:560px;border:1px solid var(--line);border-radius:12px;background:#0b1013;}
+        .hd{width:22px;height:22px;border-radius:50%;background:var(--amber);color:#1b222a;font:700 12px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid #1b222a;box-shadow:0 0 0 1px #0007;}
+        .hd.sel{border-color:var(--teal);box-shadow:0 0 0 2px var(--teal);}
+        .vtx{width:12px;height:12px;border-radius:50%;background:#0b1013;border:2px solid var(--teal);}
+        .bvtx{width:11px;height:11px;border-radius:50%;background:#0b1013;border:2px solid var(--blue);}
+        .leaflet-container{background:#0b1013;font-family:inherit;}
       </style>
       <div class="wrap">
         <header><h1>Watershed</h1><span class="id" id="cid"></span><span class="pill" id="state">...</span></header>
@@ -150,6 +168,7 @@ class WatershedPanel extends HTMLElement {
       const b = e.target.closest("button[data-t]"); if (!b) return;
       this._tab = b.dataset.t;
       for (const el of this.shadowRoot.querySelectorAll("nav button")) el.classList.toggle("on", el.dataset.t === this._tab);
+      if (this._lmap && this._tab !== "map") { this._lmap.remove(); this._lmap = null; }
       this._renderBody();
     });
   }
@@ -158,16 +177,13 @@ class WatershedPanel extends HTMLElement {
     const d = this._data; if (!d) return;
     this.shadowRoot.getElementById("cid").textContent = "#" + d.controller_id + "  -  fw " + (d.system_info.controller.version || "?");
     const st = this.shadowRoot.getElementById("state");
-    st.textContent = d.running ? "Watering" : (d.idle ? "Idle" : "Busy");
-    st.className = "pill" + (d.running ? " run" : "");
+    st.textContent = d.running ? "Watering" : (d.idle ? "Idle" : "Busy"); st.className = "pill" + (d.running ? " run" : "");
   }
 
   _renderBody() {
     const body = this.shadowRoot.getElementById("body"); if (!body) return;
     this._updateHeader();
-    if (this._error && (this._tab === "dashboard" || this._tab === "schedule")) {
-      body.innerHTML = `<div class="err">${this._esc(this._error)}</div>`; return;
-    }
+    if (this._error && (this._tab === "dashboard" || this._tab === "schedule")) { body.innerHTML = `<div class="err">${this._esc(this._error)}</div>`; return; }
     if (this._tab === "dashboard") body.innerHTML = this._dashboard();
     else if (this._tab === "schedule") body.innerHTML = this._schedule();
     else if (this._tab === "profiles") body.innerHTML = this._profiles();
@@ -178,11 +194,9 @@ class WatershedPanel extends HTMLElement {
     const d = this._data; if (!d) return `<div class="muted">Loading...</div>`;
     const zones = d.zones.map((z) => {
       const mx = Math.max(1, ...z.schedule_revs);
-      const bars = z.schedule_revs.slice(0, 4).map((r, i) =>
-        `<div style="flex:1"><div class="revbar"><i style="height:${Math.round((r / mx) * 100)}%"></i></div><b>${"ABCD"[i]}</b></div>`).join("");
+      const bars = z.schedule_revs.slice(0, 4).map((r, i) => `<div style="flex:1"><div class="revbar"><i style="height:${Math.round((r / mx) * 100)}%"></i></div><b>${"ABCD"[i]}</b></div>`).join("");
       return `<div class="card"><div class="zrow"><span class="dot ${z.is_running ? "on" : ""}"></span><h3>${this._esc(z.name || "Zone " + z.zone)}</h3></div>
-        <div class="kv"><span>Status</span><span>${this._esc(z.status)}</span></div>
-        <div class="kv"><span>Water adj</span><span>${z.water_adjust}</span></div><div class="revs">${bars}</div></div>`;
+        <div class="kv"><span>Status</span><span>${this._esc(z.status)}</span></div><div class="kv"><span>Water adj</span><span>${z.water_adjust}</span></div><div class="revs">${bars}</div></div>`;
     }).join("");
     const lim = d.system_info.limits;
     return `<div class="grid" style="margin-bottom:16px">
@@ -190,216 +204,180 @@ class WatershedPanel extends HTMLElement {
       <div class="card"><h3>${d.schedules.length} / ${lim.max_schedules}</h3><div class="sub">schedules used</div></div>
       <div class="card"><h3>${d.dashboard.error_count}</h3><div class="sub">errors</div></div>
       <div class="card"><h3>${d.system_info.controller.weather_adjust}x</h3><div class="sub">weather adjust</div></div>
-    </div><div class="grid">${zones}</div>
-    <div class="note">Live from the controller over your LAN. Read-only in this release.</div>`;
+    </div><div class="grid">${zones}</div><div class="note">Live from the controller over your LAN. Read-only in this release.</div>`;
   }
-
   _schedule() {
     const d = this._data; if (!d) return `<div class="muted">Loading...</div>`;
-    const rows = d.schedules.map((s) => `<tr><td>${this._esc(s.name)}</td><td>${this._esc(s.type)}</td>
-      <td>${this._esc(s.start_time)}</td><td>${this._esc(s.duration)}</td><td>${s.enabled ? "on" : "<span class='muted'>off</span>"}</td></tr>`).join("");
+    const rows = d.schedules.map((s) => `<tr><td>${this._esc(s.name)}</td><td>${this._esc(s.type)}</td><td>${this._esc(s.start_time)}</td><td>${this._esc(s.duration)}</td><td>${s.enabled ? "on" : "<span class='muted'>off</span>"}</td></tr>`).join("");
     return `<table><thead><tr><th>Name</th><th>Type</th><th>Start</th><th>Duration</th><th>Enabled</th></tr></thead><tbody>${rows}</tbody></table>
-      <div class="note">The controller allows ${d.system_info.limits.max_schedules} schedules. The coverage scheduler (windows, daily/weekly goals) runs on top of these and arrives with the control phase.</div>`;
+      <div class="note">The controller allows ${d.system_info.limits.max_schedules} schedules. The coverage scheduler runs on top of these and arrives with the control phase.</div>`;
+  }
+  _profiles() { return `<div class="card"><h3>Zone-shape profiles</h3><div class="sub">Swappable sets of zone shapes, loaded in and out as data. Built next, on top of the map editor.</div></div>`; }
+
+  /* ---------------- MAP (Leaflet) ---------------- */
+  _homeLatLng() {
+    const c = this._map && this._map.center;
+    if (c && typeof c.lat === "number") return [c.lat, c.lng];
+    const h = this._map && this._map.heads[0];
+    if (h) return [h.lat, h.lng];
+    const cfg = this._hass && this._hass.config;
+    if (cfg && typeof cfg.latitude === "number") return [cfg.latitude, cfg.longitude];
+    return [42.36, -71.06];
+  }
+  _toFeet(lat, lng) {
+    const a = this._anchor; const dy = (lat - a[0]) * M_PER_DEG * FT_PER_M;
+    const dx = (lng - a[1]) * M_PER_DEG * Math.cos(a[0] * Math.PI / 180) * FT_PER_M;
+    return { x: dx, y: dy };
+  }
+  _toLatLng(x, y) {
+    const a = this._anchor; const lat = a[0] + (y / FT_PER_M) / M_PER_DEG;
+    const lng = a[1] + (x / FT_PER_M) / (M_PER_DEG * Math.cos(a[0] * Math.PI / 180));
+    return { lat: +lat.toFixed(7), lng: +lng.toFixed(7) };
   }
 
-  _profiles() {
-    return `<div class="card"><h3>Zone-shape profiles</h3><div class="sub">Swappable sets of zone shapes - "new sod", "beds only", "avoid patio" - loaded in and out as data. Built next, on top of the map editor.</div></div>`;
-  }
-
-  // ---------------- MAP EDITOR ----------------
-  _renderMap(body) {
+  async _renderMap(body) {
     if (!this._map) { body.innerHTML = `<div class="muted">Loading map...</div>`; return; }
-    body.innerHTML = `<div id="tb"></div><div class="hint" id="hint"></div><svg class="map" id="svg"></svg>
-      <div class="note">Your layout is saved in Home Assistant, not on the controller. Heads, boundary and zone shapes are your design data.</div>`;
+    body.innerHTML = `<div id="tb"></div><div class="hint" id="hint"></div><div id="lmap"></div>
+      <div class="note">Base map OpenStreetMap; turn on Satellite in the layer control (top-right). Your layout is saved in Home Assistant, not on the controller.</div>`;
     this._renderMapToolbar();
-    this._renderSvg();
-    this._wireMap();
+    try { await this._ensureLeaflet(); } catch (e) { this.shadowRoot.getElementById("lmap").innerHTML = `<div class="err">Map library failed to load.</div>`; return; }
+    this._initMap();
+  }
+
+  _initMap() {
+    const L = window.L, el = this.shadowRoot.getElementById("lmap"); if (!L || !el) return;
+    if (this._lmap) { this._lmap.remove(); this._lmap = null; }
+    const center = this._homeLatLng();
+    this._anchor = center;
+    const map = this._lmap = L.map(el, { center, zoom: 19, zoomControl: true, maxZoom: 22 });
+    const osm = L.tileLayer(OSM_URL, { maxZoom: 22, maxNativeZoom: 19, attribution: "&copy; OpenStreetMap contributors" });
+    const bases = { "Streets (OSM)": osm };
+    const esri = L.tileLayer(ESRI_URL, { maxZoom: 22, maxNativeZoom: 19, attribution: "Tiles &copy; Esri" });
+    bases["Satellite (Esri)"] = esri;
+    const sat = this._map.satellite || {};
+    if (sat.url) bases["Satellite (custom)"] = L.tileLayer(sat.url.replace("{key}", sat.key || ""), { maxZoom: 22, attribution: "Custom imagery" });
+    (sat.layer === "esri" ? esri : (sat.layer === "custom" && bases["Satellite (custom)"]) ? bases["Satellite (custom)"] : osm).addTo(map);
+    L.control.layers(bases).addTo(map);
+    map.on("baselayerchange", (e) => { this._map.satellite.layer = e.name.includes("Esri") ? "esri" : (e.name.includes("custom") ? "custom" : "osm"); this._dirty = true; this._renderMapToolbar(); });
+    this._lHeads = L.layerGroup().addTo(map);
+    this._lBound = L.layerGroup().addTo(map);
+    this._lZones = L.layerGroup().addTo(map);
+    this._lRing = L.layerGroup().addTo(map);
+    map.on("click", (e) => this._mapClick(e));
+    setTimeout(() => { map.invalidateSize(); this._fit(); this._redraw(); }, 60);
+    this._redraw();
+  }
+
+  _fit() {
+    const L = window.L, pts = [...this._map.heads, ...this._map.boundary].map((p) => [p.lat, p.lng]);
+    for (const z of Object.values(this._map.zones)) for (const p of z) pts.push([p.lat, p.lng]);
+    if (pts.length >= 2 && this._lmap) this._lmap.fitBounds(L.latLngBounds(pts).pad(0.25));
+  }
+
+  _mapClick(e) {
+    const ll = { lat: +e.latlng.lat.toFixed(7), lng: +e.latlng.lng.toFixed(7) };
+    if (this._mode === "head") { this._map.heads.push({ zone: this._nextZone(), ...ll }); this._dirty = true; this._redraw(); this._renderMapToolbar(); }
+    else if (this._mode === "boundary") { this._map.boundary.push(ll); this._dirty = true; this._redraw(); }
+    else if (this._mode === "zone" && this._selZone) {
+      const poly = this._map.zones[this._selZone] || (this._map.zones[this._selZone] = []);
+      if (poly.length < MAX_POINTS) { poly.push(ll); this._dirty = true; this._redraw(); }
+    }
+  }
+  _nextZone() { const used = new Set(this._map.heads.map((h) => h.zone)); for (let i = 1; i <= MAX_ZONES; i++) if (!used.has(i)) return i; return this._map.heads.length + 1; }
+
+  _redraw() {
+    const L = window.L, map = this._lmap; if (!L || !map) return;
+    this._lHeads.clearLayers(); this._lBound.clearLayers(); this._lZones.clearLayers(); this._lRing.clearLayers();
+    // boundary
+    if (this._map.boundary.length >= 2) {
+      const lls = this._map.boundary.map((p) => [p.lat, p.lng]);
+      L[this._map.boundary.length >= 3 ? "polygon" : "polyline"](lls, { color: "#4FA8E8", weight: 2, dashArray: "6 4", fillOpacity: 0.07 }).addTo(this._lBound);
+    }
+    this._map.boundary.forEach((p, i) => {
+      const mk = L.marker([p.lat, p.lng], { draggable: true, icon: L.divIcon({ className: "", html: '<div class="bvtx"></div>', iconSize: [11, 11], iconAnchor: [6, 6] }) }).addTo(this._lBound);
+      mk.on("drag", (ev) => { const ll = ev.target.getLatLng(); this._map.boundary[i] = { lat: +ll.lat.toFixed(7), lng: +ll.lng.toFixed(7) }; this._dirty = true; this._redrawBoundaryPoly(); });
+      mk.on("dblclick", (ev) => { L.DomEvent.stop(ev); this._map.boundary.splice(i, 1); this._dirty = true; this._redraw(); });
+    });
+    // zones
+    for (const [zn, poly] of Object.entries(this._map.zones)) {
+      if (!poly || poly.length < 2) continue;
+      const sel = parseInt(zn, 10) === this._selZone;
+      L.polygon(poly.map((p) => [p.lat, p.lng]), { color: "#35D0A5", weight: 2, fillOpacity: sel ? 0.18 : 0.08 }).addTo(this._lZones);
+      if (sel) poly.forEach((p, i) => {
+        const mk = L.marker([p.lat, p.lng], { draggable: true, icon: L.divIcon({ className: "", html: '<div class="vtx"></div>', iconSize: [12, 12], iconAnchor: [6, 6] }) }).addTo(this._lZones);
+        mk.on("drag", (ev) => { const ll = ev.target.getLatLng(); this._map.zones[this._selZone][i] = { lat: +ll.lat.toFixed(7), lng: +ll.lng.toFixed(7) }; this._dirty = true; this._redrawZonePoly(); });
+        mk.on("dblclick", (ev) => { L.DomEvent.stop(ev); this._map.zones[this._selZone].splice(i, 1); this._dirty = true; this._redraw(); });
+      });
+    }
+    // throw ring around selected head
+    const sh = this._map.heads.find((h) => h.zone === this._selZone);
+    if (this._mode === "zone" && sh) L.circle([sh.lat, sh.lng], { radius: MAX_THROW_FT / FT_PER_M, color: "#E0A33C", weight: 1.5, dashArray: "4 4", fill: false, opacity: 0.6 }).addTo(this._lRing);
+    // heads
+    for (const h of this._map.heads) {
+      const sel = h.zone === this._selZone;
+      const mk = L.marker([h.lat, h.lng], { draggable: true, icon: L.divIcon({ className: "", html: `<div class="hd ${sel ? "sel" : ""}">${h.zone}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(this._lHeads);
+      mk.on("drag", (ev) => { const ll = ev.target.getLatLng(); h.lat = +ll.lat.toFixed(7); h.lng = +ll.lng.toFixed(7); this._dirty = true; this._lRing.clearLayers(); if (this._mode === "zone" && sel) L.circle([h.lat, h.lng], { radius: MAX_THROW_FT / FT_PER_M, color: "#E0A33C", weight: 1.5, dashArray: "4 4", fill: false, opacity: 0.6 }).addTo(this._lRing); });
+      mk.on("click", (ev) => { L.DomEvent.stop(ev); this._selZone = h.zone; this._mode = "zone"; this._redraw(); this._renderMapToolbar(); });
+      mk.on("dblclick", (ev) => { L.DomEvent.stop(ev); this._map.heads = this._map.heads.filter((x) => x.zone !== h.zone); delete this._map.zones[h.zone]; if (this._selZone === h.zone) this._selZone = null; this._dirty = true; this._redraw(); this._renderMapToolbar(); });
+    }
+    this._setHint();
+    const sv = this.shadowRoot.getElementById("save"); if (sv) sv.textContent = this._saveMsg || (this._dirty ? "Save*" : "Save");
+  }
+  _redrawBoundaryPoly() { this._redraw(); }
+  _redrawZonePoly() { this._redraw(); }
+
+  _autoLayout() {
+    if (!this._map.heads.length) return;
+    if (Object.keys(this._map.zones).length && !confirm("Replace existing zone shapes with auto-generated ones?")) return;
+    this._anchor = this._homeLatLng();
+    const heads = this._map.heads.map((h) => ({ zone: h.zone, ...this._toFeet(h.lat, h.lng) }));
+    const boundary = this._map.boundary.map((p) => this._toFeet(p.lat, p.lng));
+    const zones = {};
+    for (const h of heads) {
+      const poly = AL.zoneFor(h, heads, boundary.length >= 3 ? boundary : null);
+      zones[h.zone] = poly.map((p) => this._toLatLng(p.x, p.y));
+    }
+    this._map.zones = zones; this._dirty = true; this._redraw();
   }
 
   _renderMapToolbar() {
     const tb = this.shadowRoot.getElementById("tb"); if (!tb) return;
     const heads = this._map.heads.slice().sort((a, b) => a.zone - b.zone);
     const opts = heads.map((h) => `<option value="${h.zone}" ${this._selZone === h.zone ? "selected" : ""}>Zone ${h.zone}</option>`).join("");
-    const m = (name, label) => `<button data-mode="${name}" class="${this._mode === name ? "on" : ""}">${label}</button>`;
+    const m = (n, l) => `<button data-mode="${n}" class="${this._mode === n ? "on" : ""}">${l}</button>`;
+    const sat = this._map.satellite || {};
     tb.className = "tools";
-    tb.innerHTML = `${m("select", "Select / pan")}${m("head", "Place head")}${m("boundary", "Draw boundary")}
+    tb.innerHTML = `${m("select", "Select")}${m("head", "Place head")}${m("boundary", "Draw boundary")}
       <button data-mode="zone" class="${this._mode === "zone" ? "on" : ""}">Edit zone</button>
-      <select id="zonesel" title="zone to edit">${opts || '<option value="">(no heads)</option>'}</select>
+      <select id="zonesel">${opts || '<option value="">(no heads)</option>'}</select>
+      <button id="auto">Auto-layout</button><button id="fit">Fit</button>
       <span class="spacer"></span>
-      <label class="muted" style="font-size:12px">bg <input id="bgurl" placeholder="image URL (optional)" style="width:150px" value="${this._esc(this._map.background.url || "")}"></label>
-      <label class="muted" style="font-size:12px">width ft <input id="bgw" class="w" type="number" value="${this._map.background.width_ft || 120}"></label>
-      <button id="fit">Fit</button>
+      <label class="muted" style="font-size:12px">sat URL <input id="saturl" placeholder="https://.../{z}/{x}/{y}?key={key}" style="width:150px" value="${this._esc(sat.url || "")}"></label>
+      <input id="satkey" placeholder="key" style="width:70px" value="${this._esc(sat.key || "")}">
       <button id="save" class="save">${this._saveMsg || (this._dirty ? "Save*" : "Save")}</button>`;
-    tb.querySelectorAll("button[data-mode]").forEach((b) =>
-      b.addEventListener("click", () => { this._mode = b.dataset.mode; this._selVtx = null; this._renderMap(this.shadowRoot.getElementById("body")); }));
+    tb.querySelectorAll("button[data-mode]").forEach((b) => b.addEventListener("click", () => { this._mode = b.dataset.mode; this._renderMapToolbar(); this._redraw(); }));
     const zs = tb.querySelector("#zonesel");
-    if (zs) zs.addEventListener("change", () => { this._selZone = parseInt(zs.value, 10); this._mode = "zone"; this._renderMap(this.shadowRoot.getElementById("body")); });
+    if (zs) zs.addEventListener("change", () => { this._selZone = parseInt(zs.value, 10); this._mode = "zone"; this._renderMapToolbar(); this._redraw(); });
+    tb.querySelector("#auto").addEventListener("click", () => this._autoLayout());
+    tb.querySelector("#fit").addEventListener("click", () => this._fit());
     tb.querySelector("#save").addEventListener("click", () => this._saveMap());
-    tb.querySelector("#fit").addEventListener("click", () => { this._fit(); this._renderSvg(); });
-    const url = tb.querySelector("#bgurl"), w = tb.querySelector("#bgw");
-    url.addEventListener("change", () => { this._map.background.url = url.value.trim(); this._map.background.type = url.value.trim() ? "image" : "grid"; this._dirty = true; this._renderMap(this.shadowRoot.getElementById("body")); });
-    w.addEventListener("change", () => { this._map.background.width_ft = Math.max(10, parseFloat(w.value) || 120); this._dirty = true; this._renderSvg(); });
+    const u = tb.querySelector("#saturl"), k = tb.querySelector("#satkey");
+    const apply = () => { this._map.satellite.url = u.value.trim(); this._map.satellite.key = k.value.trim(); this._dirty = true; this._initMap(); };
+    u.addEventListener("change", apply); k.addEventListener("change", apply);
     this._setHint();
   }
-
   _setHint() {
     const h = this.shadowRoot.getElementById("hint"); if (!h) return;
-    const hints = {
-      select: "Drag heads, boundary points, or the selected zone's vertices. Drag empty space to pan, wheel to zoom. Double-click a head to remove it.",
-      head: "Click to drop a sprinkler head. Each gets the next zone number.",
-      boundary: "Click to add yard-boundary points. Switch to Select to drag them.",
-      zone: `Editing ${this._selZone ? "Zone " + this._selZone : "(pick a zone)"}. Click to add a vertex, drag to move, double-click to delete. Dashed ring = ${MAX_THROW_FT} ft throw.`,
+    const map = {
+      select: "Drag heads, boundary points, or the selected zone's vertices. Click a head to edit its zone. Double-click to delete.",
+      head: "Click the map to drop a sprinkler head (next zone number).",
+      boundary: "Click to add yard-boundary points; drag to adjust; double-click a point to remove.",
+      zone: `Editing ${this._selZone ? "Zone " + this._selZone : "(pick a zone / click a head)"}. Click to add a vertex, drag to move, double-click to delete. Dashed ring = ${MAX_THROW_FT} ft throw.`,
     };
-    let txt = hints[this._mode] || "";
-    if (this._mode === "zone" && this._selZone) {
-      const n = (this._map.zones[this._selZone] || []).length;
-      txt += `  Points ${n} / ${MAX_POINTS}.`;
-    }
-    h.textContent = txt;
+    let t = map[this._mode] || "";
+    if (this._mode === "zone" && this._selZone) t += `  Points ${(this._map.zones[this._selZone] || []).length} / ${MAX_POINTS}.`;
+    h.textContent = t;
   }
-
-  _fit() {
-    const pts = [...this._map.boundary, ...this._map.heads];
-    for (const z of Object.values(this._map.zones)) pts.push(...z);
-    if (pts.length < 2) { this._view = { x: 0, y: 0, w: this._map.background.width_ft || 120, h: (this._map.background.width_ft || 120) * 0.75 }; return; }
-    let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
-    for (const p of pts) { minx = Math.min(minx, p.x); miny = Math.min(miny, p.y); maxx = Math.max(maxx, p.x); maxy = Math.max(maxy, p.y); }
-    const pad = Math.max(10, (maxx - minx) * 0.1);
-    this._view = { x: minx - pad, y: miny - pad, w: (maxx - minx) + pad * 2, h: Math.max(20, (maxy - miny) + pad * 2) };
-  }
-
-  _fpp() { // feet per screen pixel
-    const svg = this.shadowRoot.getElementById("svg");
-    return this._view.w / (svg ? svg.clientWidth || 800 : 800);
-  }
-
-  _renderSvg() {
-    const svg = this.shadowRoot.getElementById("svg"); if (!svg) return;
-    const v = this._view;
-    svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`);
-    svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
-    const fpp = this._fpp();
-    const hr = 8 * fpp, vr = 6 * fpp;      // head / vertex radii in feet, constant on screen
-    const bg = this._map.background;
-    let parts = [];
-    // background image
-    if (bg.type === "image" && bg.url) {
-      const w = bg.width_ft || 120, h = w * 0.75;
-      parts.push(`<image href="${this._esc(bg.url)}" x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice" opacity="0.9"/>`);
-    }
-    // grid lines every 10 ft
-    const step = 10;
-    const gx0 = Math.floor(v.x / step) * step, gy0 = Math.floor(v.y / step) * step;
-    for (let x = gx0; x <= v.x + v.w; x += step) parts.push(`<line class="grid-ln" x1="${x}" y1="${v.y}" x2="${x}" y2="${v.y + v.h}"/>`);
-    for (let y = gy0; y <= v.y + v.h; y += step) parts.push(`<line class="grid-ln" x1="${v.x}" y1="${y}" x2="${v.x + v.w}" y2="${y}"/>`);
-    // boundary
-    if (this._map.boundary.length >= 2) {
-      const pts = this._map.boundary.map((p) => `${p.x},${p.y}`).join(" ");
-      parts.push(this._map.boundary.length >= 3 ? `<polygon class="bound" points="${pts}"/>` : `<polyline class="bound" fill="none" points="${pts}"/>`);
-    }
-    this._map.boundary.forEach((p, i) => parts.push(`<circle class="bvtx" data-b="${i}" cx="${p.x}" cy="${p.y}" r="${vr}"/>`));
-    // zones
-    for (const [zn, poly] of Object.entries(this._map.zones)) {
-      if (!poly || poly.length < 2) continue;
-      const sel = parseInt(zn, 10) === this._selZone;
-      parts.push(`<polygon class="zpoly" points="${poly.map((p) => `${p.x},${p.y}`).join(" ")}" opacity="${sel ? 1 : 0.55}"/>`);
-      if (sel) poly.forEach((p, i) => parts.push(`<circle class="vtx ${this._selVtx === i ? "sel" : ""}" data-v="${i}" cx="${p.x}" cy="${p.y}" r="${vr}"/>`));
-    }
-    // throw ring around selected head
-    const selHead = this._map.heads.find((h) => h.zone === this._selZone);
-    if (this._mode === "zone" && selHead) parts.push(`<circle class="throw" cx="${selHead.x}" cy="${selHead.y}" r="${MAX_THROW_FT}"/>`);
-    // heads
-    for (const h of this._map.heads) {
-      const sel = h.zone === this._selZone;
-      parts.push(`<circle class="head ${sel ? "sel" : ""}" data-h="${h.zone}" cx="${h.x}" cy="${h.y}" r="${hr}"/>`);
-      parts.push(`<text class="hlabel" x="${h.x}" y="${h.y}" style="font-size:${10 * fpp}px">${h.zone}</text>`);
-    }
-    // readout for selected vertex
-    if (this._mode === "zone" && this._selVtx != null && selHead) {
-      const poly = this._map.zones[this._selZone] || [];
-      const p = poly[this._selVtx];
-      if (p) {
-        const dx = p.x - selHead.x, dy = p.y - selHead.y, dist = Math.hypot(dx, dy);
-        let ang = Math.atan2(dy, dx) * 180 / Math.PI; if (ang < 0) ang += 360;
-        parts.push(`<text class="readout" x="${p.x + 10 * fpp}" y="${p.y - 10 * fpp}" style="font-size:${13 * fpp}px">${dist.toFixed(1)} ft &#183; ${ang.toFixed(0)}&#176;</text>`);
-      }
-    }
-    svg.innerHTML = parts.join("");
-    this._setHint();
-    const sv = this.shadowRoot.getElementById("save");
-    if (sv) sv.textContent = this._saveMsg || (this._dirty ? "Save*" : "Save");
-  }
-
-  _toFeet(ev) {
-    const svg = this.shadowRoot.getElementById("svg");
-    const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
-    return pt.matrixTransform(svg.getScreenCTM().inverse());
-  }
-  _nextZone() {
-    const used = new Set(this._map.heads.map((h) => h.zone));
-    for (let i = 1; i <= MAX_ZONES; i++) if (!used.has(i)) return i;
-    return this._map.heads.length + 1;
-  }
-
-  _wireMap() {
-    const svg = this.shadowRoot.getElementById("svg"); if (!svg) return;
-    let drag = null, pan = null;
-
-    svg.addEventListener("wheel", (ev) => {
-      ev.preventDefault();
-      const f = this._toFeet(ev), v = this._view, k = ev.deltaY < 0 ? 0.9 : 1.1;
-      const nw = Math.min(1000, Math.max(15, v.w * k)), nh = nw * (v.h / v.w);
-      this._view = { x: f.x - (f.x - v.x) * (nw / v.w), y: f.y - (f.y - v.y) * (nh / v.h), w: nw, h: nh };
-      this._renderSvg();
-    }, { passive: false });
-
-    svg.addEventListener("pointerdown", (ev) => {
-      const f = this._toFeet(ev);
-      const head = ev.target.closest(".head"), bv = ev.target.closest(".bvtx"), vx = ev.target.closest(".vtx");
-      if (this._mode === "select" || this._mode === "zone") {
-        if (head) { drag = { type: "head", zone: parseInt(head.dataset.h, 10) }; this._selZone = drag.zone; svg.setPointerCapture(ev.pointerId); this._renderMap(this.shadowRoot.getElementById("body")); return; }
-        if (bv) { drag = { type: "bvtx", i: parseInt(bv.dataset.b, 10) }; svg.setPointerCapture(ev.pointerId); return; }
-        if (vx) { drag = { type: "vtx", i: parseInt(vx.dataset.v, 10) }; this._selVtx = drag.i; svg.setPointerCapture(ev.pointerId); this._renderSvg(); return; }
-      }
-      if (this._mode === "head") { this._map.heads.push({ zone: this._nextZone(), x: +f.x.toFixed(1), y: +f.y.toFixed(1) }); this._dirty = true; this._renderMap(this.shadowRoot.getElementById("body")); return; }
-      if (this._mode === "boundary") { this._map.boundary.push({ x: +f.x.toFixed(1), y: +f.y.toFixed(1) }); this._dirty = true; this._renderSvg(); return; }
-      if (this._mode === "zone" && this._selZone) {
-        const poly = this._map.zones[this._selZone] || (this._map.zones[this._selZone] = []);
-        if (poly.length < MAX_POINTS) { poly.push({ x: +f.x.toFixed(1), y: +f.y.toFixed(1) }); this._selVtx = poly.length - 1; this._dirty = true; this._renderSvg(); }
-        return;
-      }
-      // pan
-      pan = { sx: ev.clientX, sy: ev.clientY, vx: this._view.x, vy: this._view.y };
-      svg.setPointerCapture(ev.pointerId);
-    });
-
-    svg.addEventListener("pointermove", (ev) => {
-      if (drag) {
-        const f = this._toFeet(ev), x = +f.x.toFixed(1), y = +f.y.toFixed(1);
-        if (drag.type === "head") { const h = this._map.heads.find((h) => h.zone === drag.zone); if (h) { h.x = x; h.y = y; } }
-        else if (drag.type === "bvtx") { this._map.boundary[drag.i] = { x, y }; }
-        else if (drag.type === "vtx") { (this._map.zones[this._selZone] || [])[drag.i] = { x, y }; }
-        this._dirty = true; this._renderSvg(); return;
-      }
-      if (pan) {
-        const fpp = this._fpp();
-        this._view.x = pan.vx - (ev.clientX - pan.sx) * fpp;
-        this._view.y = pan.vy - (ev.clientY - pan.sy) * fpp;
-        this._renderSvg();
-      }
-    });
-    const end = () => { drag = null; pan = null; };
-    svg.addEventListener("pointerup", end);
-    svg.addEventListener("pointercancel", end);
-
-    svg.addEventListener("dblclick", (ev) => {
-      const head = ev.target.closest(".head"), vx = ev.target.closest(".vtx");
-      if (head) { const z = parseInt(head.dataset.h, 10); this._map.heads = this._map.heads.filter((h) => h.zone !== z); delete this._map.zones[z]; if (this._selZone === z) this._selZone = null; this._dirty = true; this._renderMap(this.shadowRoot.getElementById("body")); }
-      else if (vx && this._mode === "zone" && this._selZone) { const i = parseInt(vx.dataset.v, 10); (this._map.zones[this._selZone] || []).splice(i, 1); this._selVtx = null; this._dirty = true; this._renderSvg(); }
-    });
-  }
-
   _esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 }
-
 customElements.define("watershed-panel", WatershedPanel);

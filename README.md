@@ -6,9 +6,10 @@ API — no cloud account required for anything here.
 
 > **Not affiliated with Irrigreen, Inc.** Watershed is an independent, community-built project for owners of Irrigreen controllers. "Irrigreen" is used only to describe compatibility. Use it with your own equipment and account.
 
-> **Status: v0.3 — read-only + offline map editor.** Live visibility (zones,
-> schedules, run state, diagnostics), plus a map editor where you place heads,
-> draw the yard boundary, and edit zone polygons — saved in Home Assistant.
+> **Status: v0.4 — read-only + geo map editor with auto-layout.** Live visibility
+> (zones, schedules, run state, diagnostics), plus a real map (Leaflet) centered on
+> your HA home: place heads, draw the yard boundary, edit zone polygons, and
+> auto-generate coverage zones. Saved in Home Assistant.
 > Control — starting/stopping zones, timed runs, the coverage scheduler, profile
 > swapping — is the next phase and is validated on live hardware before it ships.
 > There is **no command/write code in this release** by design.
@@ -29,11 +30,14 @@ A **Watershed** entry appears in the sidebar.
 **Sidebar panel** (dependency-free web component — no build step):
 - **Dashboard** — live stat tiles and per-zone cards with per-schedule revolution bars.
 - **Schedule** — the controller's schedules.
-- **Map & editor** — place sprinkler heads at their real yard positions (in feet),
-  draw the yard boundary, and edit each zone's polygon with draggable vertices, a
-  live angle/distance readout from the head, and the 50-point / 36-ft limits.
-  Pan/zoom, optional background image, saved in HA. (Wiring to the controller's
-  stored shapes comes next.)
+- **Map & editor** — a real geographic map (Leaflet) centered on your Home
+  Assistant home location. **OpenStreetMap** base layer by default; **satellite is
+  opt-in** (built-in Esri layer, or paste your own keyed provider URL). Place
+  sprinkler heads on your actual yard, draw the yard boundary, edit each zone's
+  polygon (draggable vertices, 50-point / 36-ft limits, throw ring), and
+  **auto-generate coverage zones** (nearest-head territories clipped to throw and
+  the boundary, point-reduced with straight-edge reinforcement). Layout is stored
+  as lat/lng in HA. (Wiring to the controller's stored shapes comes next.)
 - **Profiles** — placeholder for swappable zone-shape sets.
 
 **Entities** (for automations; one device per controller):
@@ -69,3 +73,9 @@ WebSocket command (`watershed/get_data`).
 - Built and tested against a real controller (firmware 11.91) over its local API.
 - No decompiled or proprietary material is included; the integration is built from
   the controller's observable local HTTP behavior and the owner's own data.
+
+## Credits
+
+Bundles [Leaflet](https://leafletjs.com) (BSD-2-Clause) for the map. Map imagery is
+© OpenStreetMap contributors; the optional satellite layer is Tiles © Esri, used
+under Esri's terms — enable it, or your own provider, at your discretion.
