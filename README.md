@@ -6,7 +6,7 @@ API — no cloud account required for anything here.
 
 > **Not affiliated with Irrigreen, Inc.** Watershed is an independent, community-built project for owners of Irrigreen controllers. "Irrigreen" is used only to describe compatibility. Use it with your own equipment and account.
 
-> **Status: v0.9 — reads your real zone shapes from the controller; geo map editor with multi-area yards, assign-after-placement heads, auto-layout, obstacles, orientation, and swappable profiles.** Live visibility
+> **Status: v0.10 — yard-map home screen, zone pages and settings; reads your real zone shapes from the controller; geo map editor with multi-area yards, assign-after-placement heads, auto-layout, obstacles, orientation, and swappable profiles.** Live visibility
 > (zones, schedules, run state, diagnostics), plus a real map (Leaflet) centered on
 > your HA home: place heads, draw one or more yard areas, edit zone polygons, and
 > auto-generate coverage zones. Saved in Home Assistant.
@@ -24,6 +24,24 @@ API — no cloud account required for anything here.
    network segment as the controller.
 
 A **Watershed** entry appears in the sidebar.
+
+## Screens
+
+- **Yard** (home): the map of your yard with zones coloured by live status. Click a
+  zone or head for a summary and a link to its zone page. **Edit layout** switches to
+  editing: pick what to edit (Yard areas, Obstacles, Heads, Zones) and only that
+  step's tools and points appear. A "Show" row toggles layers and the base map.
+- **Zones**: a card per zone with its controller shape; each zone has its own page
+  (shape, settings such as seeding and double coverage, schedules).
+- **Irrigreen schedules**: the controller's own routines. Can be hidden in Settings
+  if Watershed runs your watering; you're still warned if one is switched on.
+- **Profiles**: saved sets of zone shapes.
+- Only what your controller actually uses is offered (enabled zones, existing
+  schedules, configured sensors). Settings lists the rest (valve zones, master
+  valve, flow meters, spare sensor inputs) as available but unused; support for
+  them is planned.
+- **Settings**: base map, custom satellite URL and key, the schedules toggle, and
+  controller details (hidden until you click Show, so they stay out of screenshots).
 
 ## What you get
 
@@ -56,7 +74,9 @@ A **Watershed** entry appears in the sidebar.
   "new sod", "beds only") and load them back into the map any time; update, rename,
   delete. Heads, boundary and obstacles stay fixed.
 
-**Entities** (for automations; one device per controller):
+**Entities** (for automations; one device per controller, named "Irrigreen Smart
+Controller"): includes *Last run* and *Last run water used*, and a rain-sensor
+binary sensor if one is wired to the controller.
 - Sensors: firmware, enabled/running zone counts, active-schedule count, error
   count, weather-adjust, per-zone water-adjust.
 - Binary sensors: system running, per-zone running.

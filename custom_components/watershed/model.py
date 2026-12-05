@@ -263,19 +263,20 @@ class Dashboard:
 # --- /system_pref -----------------------------------------------------------
 @dataclass
 class SystemPref:
-    ssid: str = ""
     auto_water_enabled: bool = False
     manual_cal: bool = False
-    sensors: list[dict] = field(default_factory=list)
+    sensors: list[dict] = field(default_factory=list)      # per input: {} = unused, {"type": "rain"} ...
+    master_valve_setup: list[int] = field(default_factory=list)  # per setup: 0 = no master valve
 
     @classmethod
     def from_api(cls, d: dict) -> "SystemPref":
         d = d or {}
+        mv = d.get("mvSetupEnable", [])
         return cls(
-            ssid=d.get("netSSID", ""),
             auto_water_enabled=bool(d.get("awEnabled", False)),
             manual_cal=bool(d.get("useManualCal", False)),
-            sensors=list(d.get("sensors", [])),
+            sensors=[x if isinstance(x, dict) else {} for x in d.get("sensors", [])],
+            master_valve_setup=[int(x) if isinstance(x, (int, float)) else 0 for x in mv] if isinstance(mv, list) else [],
         )
 
 

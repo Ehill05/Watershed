@@ -18,15 +18,35 @@
   },
   "entity": {
     "sensor": {
-      "firmware": { "name": "Firmware" },
-      "enabled_zones": { "name": "Enabled zones" },
-      "running_zones": { "name": "Running zones" },
-      "active_schedules": { "name": "Active schedules" },
-      "error_count": { "name": "Error count" },
-      "weather_adjust": { "name": "Weather adjust" }
+      "firmware": {
+        "name": "Firmware"
+      },
+      "enabled_zones": {
+        "name": "Enabled zones"
+      },
+      "running_zones": {
+        "name": "Running zones"
+      },
+      "active_schedules": {
+        "name": "Active schedules"
+      },
+      "error_count": {
+        "name": "Error count"
+      },
+      "weather_adjust": {
+        "name": "Weather adjust"
+      },
+      "last_run": {
+        "name": "Last run"
+      },
+      "last_run_water": {
+        "name": "Last run water used"
+      }
     },
     "binary_sensor": {
-      "system_running": { "name": "System running" }
+      "system_running": {
+        "name": "System running"
+      }
     }
   }
 }

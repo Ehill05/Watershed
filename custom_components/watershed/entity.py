@@ -21,7 +21,7 @@ class WatershedEntity(CoordinatorEntity[WatershedCoordinator]):
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, cid)},
             manufacturer=MANUFACTURER,
-            name=f"Irrigreen {cid}",
+            name="Irrigreen Smart Controller",
             model="Smart Controller 2",
             sw_version=info.version if info else None,
             configuration_url=f"http://{coordinator.host}",

@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from homeassistant.components.sensor import SensorEntity, SensorEntityDescription
-from homeassistant.const import EntityCategory
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorEntityDescription
+from homeassistant.const import EntityCategory, UnitOfVolume
+from homeassistant.util import dt as dt_util
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -27,6 +28,17 @@ def _active_schedule_count(data: WatershedData) -> int:
 
 def _running_zone_count(data: WatershedData) -> int:
     return len(data.dashboard.running_zones)
+
+
+def _last_run_time(data: WatershedData):
+    ts = (data.dashboard.last_run or {}).get("time_stamp")
+    return dt_util.parse_datetime(ts) if isinstance(ts, str) else None
+
+
+def _last_run_gallons(data: WatershedData):
+    actual = (data.dashboard.last_run or {}).get("actual") or {}
+    g = actual.get("gallons")
+    return g if isinstance(g, (int, float)) else None
 
 
 SENSORS: tuple[WatershedSensorDescription, ...] = (
@@ -58,6 +70,19 @@ SENSORS: tuple[WatershedSensorDescription, ...] = (
         translation_key="error_count",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda d: d.dashboard.error_count,
+    ),
+    WatershedSensorDescription(
+        key="last_run",
+        translation_key="last_run",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=_last_run_time,
+    ),
+    WatershedSensorDescription(
+        key="last_run_water",
+        translation_key="last_run_water",
+        device_class=SensorDeviceClass.WATER,
+        native_unit_of_measurement=UnitOfVolume.GALLONS,
+        value_fn=_last_run_gallons,
     ),
     WatershedSensorDescription(
         key="weather_adjust",
