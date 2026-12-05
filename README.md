@@ -6,7 +6,7 @@ API — no cloud account required for anything here.
 
 > **Not affiliated with Irrigreen, Inc.** Watershed is an independent, community-built project for owners of Irrigreen controllers. "Irrigreen" is used only to describe compatibility. Use it with your own equipment and account.
 
-> **Status: v0.11 — yard-map home screen, zone pages and settings; reads your real zone shapes from the controller; geo map editor with multi-area yards, assign-after-placement heads, auto-layout, obstacles, orientation, and swappable profiles.** Live visibility
+> **Status: v0.12 — yard-map home screen, zone pages and settings; reads your real zone shapes from the controller; geo map editor with multi-area yards, assign-after-placement heads, auto-layout, obstacles, orientation, and swappable profiles.** Live visibility
 > (zones, schedules, run state, diagnostics), plus a real map (Leaflet) centered on
 > your HA home: place heads, draw one or more yard areas, edit zone polygons, and
 > auto-generate coverage zones. Saved in Home Assistant.
@@ -24,6 +24,18 @@ API — no cloud account required for anything here.
    network segment as the controller.
 
 A **Watershed** entry appears in the sidebar.
+
+## Master backup
+
+The first time Watershed connects to a controller, it automatically saves a
+**master backup** of the controller's original zones and settings (system
+settings, zones, schedules, numbering, and every zone's settings and stored
+shape). It is written once and kept permanently: Watershed never changes or
+deletes it, even if you remove the integration. It's stored in Home Assistant's
+private storage, never logged or shown in entity states; Wi-Fi network names are
+left out. Settings shows when it was taken and what it holds, and admins can
+download a copy. Restoring it to the controller arrives with the control phase
+(until then Watershed never writes to the controller).
 
 ## Screens
 

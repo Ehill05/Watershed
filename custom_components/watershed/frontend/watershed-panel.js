@@ -373,9 +373,37 @@ class WatershedPanel extends HTMLElement {
         <label class="chk"><input type="checkbox" id="s_hide" ${st.hideSchedules ? "checked" : ""}> Hide the controller's own schedules in Watershed</label>
         <div class="sub">For when Watershed runs your watering. Nothing on the controller changes; if a schedule there is switched on, Watershed still warns you so you don't water twice.</div>
       </div>
+      <div class="card" style="margin-bottom:12px" id="backupcard"><h3>Master backup</h3><div class="muted">Checking\u2026</div></div>
       ${this._featuresCard()}
       <div class="card" style="margin-bottom:12px"><h3>Controller</h3>${ids}</div>
       <button class="b save" id="setsave">${this._saveMsg || "Save settings"}</button>`;
+  }
+  async _loadBackupCard() {
+    const el = this.shadowRoot.getElementById("backupcard"); if (!el) return;
+    let b = null;
+    try { b = await this._hass.connection.sendMessagePromise({ type: "watershed/backup_summary" }); } catch (e) { b = null; }
+    if (!this.shadowRoot.getElementById("backupcard")) return;
+    if (!b || !b.exists) {
+      el.innerHTML = `<h3>Master backup</h3><div class="sub">Not taken yet. Watershed saves one automatically from the controller's original settings the first time it connects; if the controller was busy it retries every 15 minutes.</div>`;
+      return;
+    }
+    const when = b.captured_at ? new Date(b.captured_at).toLocaleString() : "\u2014";
+    const row = (k, v) => `<div class="kv"><span>${k}</span><span>${v}</span></div>`;
+    el.innerHTML = `<h3>Master backup</h3>
+      <div class="sub">A copy of the controller's original zones and settings, taken automatically the first time Watershed connected. It is kept permanently: Watershed never changes or deletes it, even if you remove the integration.</div>
+      <div style="margin-top:8px">${row("Taken", this._esc(when))}${row("Firmware at the time", this._esc(b.firmware || "?"))}${row("Contents", `${b.zones} zones, ${b.zone_settings} zone settings, ${b.zone_shapes} zone shapes, ${b.schedules} schedules, system settings`)}${row("Checksum", `<code>${this._esc(b.sha256)}</code>`)}</div>
+      <div class="sub" style="margin-top:8px">Restore to controller: arrives with the control features. Until then Watershed never writes to the controller, so there is nothing on it to revert.</div>
+      <button class="b" id="dlbackup" style="margin-top:10px">Download a copy</button> <span class="muted" id="dlmsg" style="font-size:12px"></span>`;
+    el.querySelector("#dlbackup").addEventListener("click", async () => {
+      const msg = el.querySelector("#dlmsg");
+      try {
+        const full = await this._hass.connection.sendMessagePromise({ type: "watershed/backup_download" });
+        const url = URL.createObjectURL(new Blob([JSON.stringify(full, null, 2)], { type: "application/json" }));
+        const a = document.createElement("a"); a.href = url; a.download = `watershed-master-backup-${(full.captured_at || "").slice(0, 10)}.json`;
+        this.shadowRoot.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+        msg.textContent = "Downloaded. Keep it somewhere safe; it contains your controller's settings.";
+      } catch (e) { msg.textContent = (e && e.code === "unauthorized") ? "Only Home Assistant admins can download it." : "Download failed."; }
+    });
   }
   _featuresCard() {
     const f = this._features(); if (!f) return "";
@@ -400,6 +428,7 @@ class WatershedPanel extends HTMLElement {
     const r = this.shadowRoot;
     const base = r.getElementById("s_base"); if (!base) { const s = r.getElementById("showids"); if (s) s.addEventListener("click", () => { this._showIds = true; this._renderBody(); }); return; }
     base.value = (this._map.satellite || {}).layer || "osm";
+    this._loadBackupCard();
     const si = r.getElementById("showids"); if (si) si.addEventListener("click", () => { this._showIds = true; this._renderBody(); });
     const hi = r.getElementById("hideids"); if (hi) hi.addEventListener("click", () => { this._showIds = false; this._renderBody(); });
     r.getElementById("setsave").addEventListener("click", () => {

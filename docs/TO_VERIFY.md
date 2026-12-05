@@ -29,6 +29,11 @@ behaviour that depends on them is trusted. Each entry says how to check it.
   clockwise unless *Sweep: reversed* is set. Check by lining up a known zone's
   outline on the satellite view.
 
+## Master backup restore (spring)
+- Restore must push the master backup's zone settings, shapes and schedules back to
+  the controller. Verify on hardware that a restore reproduces the original state
+  exactly (compare a fresh read against the backup) before offering it.
+
 ## Control phase (spring)
 - Whether start/stop commands write to the controller's flash (a forum report says
   writes go straight to flash). Keep commands to start/stop only and measure before

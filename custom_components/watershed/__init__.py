@@ -6,6 +6,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
+from .backup import MasterBackup
 from .const import DOMAIN
 from .coordinator import WatershedCoordinator
 from .panel import async_register_panel, async_remove_panel
@@ -21,6 +22,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: WatershedConfigEntry) ->
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    # One-time master backup of the controller's original zones and settings.
+    coordinator.master_backup = MasterBackup(hass, coordinator)
+    await coordinator.master_backup.async_start()
 
     # Backend API + sidebar panel (registered once, shared across entries).
     async_register_ws(hass)

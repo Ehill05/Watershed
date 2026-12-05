@@ -14,7 +14,8 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
-from .const import DOMAIN, WS_GET_DATA, WS_GET_MAP, WS_SAVE_MAP
+from .backup import async_load_master, summarize
+from .const import DOMAIN, WS_BACKUP_DOWNLOAD, WS_BACKUP_SUMMARY, WS_GET_DATA, WS_GET_MAP, WS_SAVE_MAP
 from .storage import async_load_map, async_save_map
 
 
@@ -77,7 +78,34 @@ async def _ws_save_map(hass: HomeAssistant, connection, msg) -> None:
     connection.send_result(msg["id"], {"saved": True})
 
 
+@websocket_api.websocket_command({vol.Required("type"): WS_BACKUP_SUMMARY})
+@websocket_api.async_response
+async def _ws_backup_summary(hass: HomeAssistant, connection, msg) -> None:
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    connection.send_result(msg["id"], summarize(await async_load_master(hass, coordinator.controller_id)))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): WS_BACKUP_DOWNLOAD})
+@websocket_api.async_response
+async def _ws_backup_download(hass: HomeAssistant, connection, msg) -> None:
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    backup = await async_load_master(hass, coordinator.controller_id)
+    if backup is None:
+        connection.send_error(msg["id"], "not_ready", "The master backup hasn't been taken yet.")
+        return
+    connection.send_result(msg["id"], backup)
+
+
 def async_register_ws(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _ws_get_data)
     websocket_api.async_register_command(hass, _ws_get_map)
     websocket_api.async_register_command(hass, _ws_save_map)
+    websocket_api.async_register_command(hass, _ws_backup_summary)
+    websocket_api.async_register_command(hass, _ws_backup_download)

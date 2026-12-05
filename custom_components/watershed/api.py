@@ -61,6 +61,10 @@ class WatershedApi:
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
             raise WatershedApiError(f"{path}: {err}") from err
 
+    async def async_get_raw(self, path: str) -> dict:
+        """One read, unparsed - used only for the master backup."""
+        return await self._get(path)
+
     async def async_ping(self) -> dict:
         """Cheap reachability/identity check used by the config flow."""
         return await self._get("/ping")
