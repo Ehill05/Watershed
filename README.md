@@ -6,7 +6,7 @@ API — no cloud account required for anything here.
 
 > **Not affiliated with Irrigreen, Inc.** Watershed is an independent, community-built project for owners of Irrigreen controllers. "Irrigreen" is used only to describe compatibility. Use it with your own equipment and account.
 
-> **Status: v0.13 — yard-map home screen, zone pages and settings; reads your real zone shapes from the controller; geo map editor with multi-area yards, assign-after-placement heads, auto-layout, obstacles, orientation, and swappable profiles.** Live visibility
+> **Status: v0.14 — yard-map home screen, zone pages and settings; reads your real zone shapes from the controller; geo map editor with multi-area yards, assign-after-placement heads, auto-layout, auto-fit of the controller's real head shapes, obstacles, orientation, and swappable profiles.** Live visibility
 > (zones, schedules, run state, diagnostics), plus a real map (Leaflet) centered on
 > your HA home: place heads, draw one or more yard areas, edit zone polygons, and
 > auto-generate coverage zones. Saved in Home Assistant.
@@ -43,14 +43,22 @@ download a copy. Restoring it to the controller arrives with the control phase
   or idle, last run, rain/freeze sensor, errors, every zone's status). Zones are
   coloured by live status; click a zone or head for a summary and its zone page.
 - **Demo run**: on the Yard view, a Demo run button sweeps through the zones as if
-  watering — each zone lights up with an animated spray fan from its head, with a
-  speed slider — plus a Build animation that draws the zones in. Visual only; it
-  sends nothing to the controller. Good for seeing the layout at a glance.
+  watering — each zone lights up with a spray fan sweeping across it from its head —
+  plus a Build animation in which every zone grows out from its head at the same pace
+  until it meets its neighbours (a watershed). One speed slider (0.25×–4×) drives
+  both, live, so you can record videos or GIFs. Visual only; it sends nothing to the
+  controller.
 - **Map editor**: the full-size map with the editing tools. Pick what to edit
   (Yard areas, Obstacles, Heads, Zones) and only that step's tools and points
   appear. *Load all controller shapes* places every zone's stored outline on its
   head in one go; **Fit shape** lets you drag a zone's outline into place and turn
-  it to match the lawn, which calibrates that head's position and direction. A "Show" row toggles layers and the base map.
+  it to match the lawn, which calibrates that head's position and direction.
+  **Auto-fit** does that for every zone at once: it turns each head's real controller
+  shape (and, if you allow it, moves the head up to 2, 5 or 10 ft) until the zones fill
+  your yard and fit against each other with the least gap, overlap and spray off the
+  yard, then reports coverage and offers Undo. A "Show" row toggles layers and the
+  base map; buttons under the zoom controls fit the map to your yard and measure
+  distances in feet, and a scale bar shows the map's scale.
 - **Zones**: a card per zone with its controller shape; each zone has its own page
   (shape, settings such as seeding and double coverage, schedules).
 - **Irrigreen schedules**: the controller's own routines. Can be hidden in Settings
@@ -77,9 +85,9 @@ download a copy. Restoring it to the controller arrives with the control phase
   (front/back/side strips: "Finish shape" closes one, then keep clicking to start the
   next); each head is clipped to the area it stands in. Drag any boundary, obstacle
   or zone point to adjust it; double-click a point to delete it. Edit each zone's
-  polygon (draggable vertices, 50-point / 36-ft limits, throw ring), and
-  **auto-generate coverage zones** (nearest-head territories clipped to throw and
-  its yard area, point-reduced with straight-edge reinforcement; only numbered heads
+  polygon (draggable vertices, 50-point limit, a ring showing that head's real throw — Irrigreen heads throw 5–30 ft), and
+  **auto-generate coverage zones** (nearest-head territories clipped to each head's
+  real throw and its yard area — heads on or just outside the yard line count as on it — point-reduced with straight-edge reinforcement; only numbered heads
   get zones), and **orient each
   head** (drag a handle to the real direction its stream points at startup) so the
   map frame can later be registered to the controller's angle-zero. Mark **no-spray

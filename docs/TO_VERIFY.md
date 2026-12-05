@@ -39,3 +39,21 @@ behaviour that depends on them is trusted. Each entry says how to check it.
   writes go straight to flash). Keep commands to start/stop only and measure before
   relying on frequent use.
 - What `/device_status` and the dashboard report while a zone is running.
+
+## Shape distance units (micrometres)
+- Watershed reads `/shape/<zone>` distances as micrometres. Irrigreen heads throw
+  5-30 ft, so every zone's *Longest throw* (Zones tab) should be 30 ft or less; the
+  zone page warns when one isn't. A warning on every zone means the unit is wrong,
+  and the ratio to 30 ft is the correction.
+
+## Map scale against a known measurement
+- With the map editor's ruler, measure something on the satellite imagery whose real
+  size you know (a house wall from a plot plan, a driveway, a fence run). Roofs read a
+  foot or two longer than the footprint because of the overhang. A clearly different
+  reading means the imagery, not Watershed's geometry, is off.
+
+## Auto-fit on the real yard
+- Tested only on a synthetic yard (exact heads: shapes recovered to about 1 degree;
+  heads off by up to 1.5 ft: about 90% overlap with the true layout). Check that
+  the headings it finds match the heads' real startup direction before relying on
+  them for anything beyond the map.
