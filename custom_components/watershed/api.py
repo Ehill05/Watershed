@@ -8,15 +8,19 @@ exist here yet - those are added after spring validation, behind safety guards.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 
 import aiohttp
 
 from .model import (
-    SystemInfo, Dashboard, ZonesDashboard, Schedules, DeviceStatus, SystemPref, Zone, Schedule,
+    SystemInfo, Dashboard, ZonesDashboard, Schedules, DeviceStatus, SystemPref, Zone, Schedule, ZonePref,
 )
 
 TIMEOUT = aiohttp.ClientTimeout(total=8)
+# Zone settings change rarely; read them on start-up and then every 15 minutes,
+# one zone at a time, to keep traffic close to what the app itself generates.
+ZONE_PREF_INTERVAL = 15 * 60
 
 
 class WatershedApiError(Exception):
@@ -32,6 +36,7 @@ class WatershedData:
     schedules: list[Schedule]
     device_status: DeviceStatus
     system_pref: SystemPref
+    zone_prefs: dict[int, ZonePref] = field(default_factory=dict)
 
     @property
     def zones(self) -> list[Zone]:
@@ -42,6 +47,8 @@ class WatershedApi:
     def __init__(self, host: str, session: aiohttp.ClientSession) -> None:
         self._host = host
         self._session = session
+        self._zone_prefs: dict[int, ZonePref] = {}
+        self._zone_prefs_at = 0.0
 
     async def _get(self, path: str) -> dict:
         url = f"http://{self._host}{path}"
@@ -66,6 +73,9 @@ class WatershedApi:
             self._get("/device_status"),
             self._get("/system_pref"),
         )
+        zone_list = ZonesDashboard.from_api(zones).zones
+        if not self._zone_prefs_at or time.monotonic() - self._zone_prefs_at > ZONE_PREF_INTERVAL:
+            await self._refresh_zone_prefs([z.zone for z in zone_list])
         return WatershedData(
             system_info=SystemInfo.from_api(info),
             dashboard=Dashboard.from_api(dash),
@@ -73,4 +83,16 @@ class WatershedApi:
             schedules=Schedules.from_api(scheds).active,
             device_status=DeviceStatus.from_api(dev),
             system_pref=SystemPref.from_api(pref),
+            zone_prefs=dict(self._zone_prefs),
         )
+
+    async def _refresh_zone_prefs(self, zone_numbers: list[int]) -> None:
+        """Read /sprinkler_pref/<n> sequentially. A zone that fails keeps its last value."""
+        for n in zone_numbers:
+            if not isinstance(n, int) or not 1 <= n <= 16:
+                continue
+            try:
+                self._zone_prefs[n] = ZonePref.from_api(n, await self._get(f"/sprinkler_pref/{n}"))
+            except WatershedApiError:
+                continue
+        self._zone_prefs_at = time.monotonic()

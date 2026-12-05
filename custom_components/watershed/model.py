@@ -277,3 +277,51 @@ class SystemPref:
             manual_cal=bool(d.get("useManualCal", False)),
             sensors=list(d.get("sensors", [])),
         )
+
+
+@dataclass
+class ZonePref:
+    """Per-zone settings from /sprinkler_pref/<zone>.
+
+    Only the setting fields are kept. The record also carries a hardware
+    descriptor (radio type and device id), motor calibration constants and a
+    debug list; those are deliberately dropped here so they never reach HA
+    state, the panel, logs or diagnostics.
+    """
+    zone: int
+    name: str = ""
+    start_angle_deg: float | None = None   # startAngle as a fraction of one revolution
+    shape: int | None = None               # controller's shape/profile selector (meaning TBD)
+    double_coverage: bool = False
+    seed_until: int = 0                    # 0 = not seeding; otherwise an end time (epoch, TBC)
+    xp_enabled: bool = False
+    has_flow_restrictor: bool = False
+    water_adjust: float | None = None
+    plant: str = ""
+    soil: str = ""
+    sun: str = ""
+
+    @classmethod
+    def from_api(cls, zone: int, d: dict) -> "ZonePref":
+        sa = d.get("startAngle") or {}
+        try:
+            angle = round(360.0 * float(sa["num"]) / float(sa["den"]), 1) if sa.get("den") else None
+        except (KeyError, TypeError, ValueError, ZeroDivisionError):
+            angle = None
+        aw = d.get("aw") or {}
+        zt = aw.get("zoneTypes") or {}
+        wa = aw.get("waterAdj")
+        return cls(
+            zone=zone,
+            name=str(d.get("userProvidedName") or ""),
+            start_angle_deg=angle,
+            shape=d.get("shape") if isinstance(d.get("shape"), int) else None,
+            double_coverage=bool(d.get("doubleCoverage", False)),
+            seed_until=int(d.get("seedUntil") or 0),
+            xp_enabled=bool(d.get("xpEnabled", False)),
+            has_flow_restrictor=bool(d.get("hasFlowRestrictor", False)),
+            water_adjust=float(wa) if isinstance(wa, (int, float)) else None,
+            plant=str(zt.get("plant") or ""),
+            soil=str(zt.get("soil") or ""),
+            sun=str(zt.get("sun") or ""),
+        )
