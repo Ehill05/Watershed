@@ -93,12 +93,14 @@ class WatershedPanel extends HTMLElement {
     if (this._tab === "dashboard" || this._tab === "schedule") this._renderBody(); else this._updateHeader();
   }
   async _loadMap() {
-    const def = { heads: [], boundary: [], obstacles: [], zones: {}, satellite: { provider: "none", url: "", layer: "osm" }, center: null };
+    const def = { heads: [], boundary: [], obstacles: [], zones: {}, profiles: [], activeProfile: null, satellite: { provider: "none", url: "", layer: "osm" }, center: null };
     try { this._map = await this._hass.connection.sendMessagePromise({ type: "watershed/get_map" }); } catch (e) { this._map = def; }
     const m = this._map = (this._map && typeof this._map === "object") ? this._map : def;
     for (const k of ["heads", "boundary", "obstacles"]) if (!Array.isArray(m[k])) m[k] = [];
     if (!m.zones || typeof m.zones !== "object") m.zones = {};
     if (!m.satellite) m.satellite = def.satellite;
+    if (!Array.isArray(m.profiles)) m.profiles = [];
+    if (!("activeProfile" in m)) m.activeProfile = null;
     // migrate away from any old feet-based schema (heads without lat)
     m.heads = m.heads.filter((h) => typeof h.lat === "number" && typeof h.lng === "number");
     if (this._tab === "map") this._renderBody();
@@ -190,7 +192,7 @@ class WatershedPanel extends HTMLElement {
     if (this._error && (this._tab === "dashboard" || this._tab === "schedule")) { body.innerHTML = `<div class="err">${this._esc(this._error)}</div>`; return; }
     if (this._tab === "dashboard") body.innerHTML = this._dashboard();
     else if (this._tab === "schedule") body.innerHTML = this._schedule();
-    else if (this._tab === "profiles") body.innerHTML = this._profiles();
+    else if (this._tab === "profiles") { body.innerHTML = this._profiles(); this._wireProfiles(); }
     else if (this._tab === "map") this._renderMap(body);
   }
 
@@ -216,7 +218,78 @@ class WatershedPanel extends HTMLElement {
     return `<table><thead><tr><th>Name</th><th>Type</th><th>Start</th><th>Duration</th><th>Enabled</th></tr></thead><tbody>${rows}</tbody></table>
       <div class="note">The controller allows ${d.system_info.limits.max_schedules} schedules. The coverage scheduler runs on top of these and arrives with the control phase.</div>`;
   }
-  _profiles() { return `<div class="card"><h3>Zone-shape profiles</h3><div class="sub">Swappable sets of zone shapes, loaded in and out as data. Built next, on top of the map editor.</div></div>`; }
+  _activeName() {
+    const p = (this._map.profiles || []).find((x) => x.id === this._map.activeProfile);
+    return p ? p.name : "(working set \u2014 unsaved)";
+  }
+  _profiles() {
+    const profs = this._map.profiles || [];
+    const zcount = Object.values(this._map.zones || {}).filter((z) => z && z.length >= 3).length;
+    const rows = profs.length ? profs.map((p) => {
+      const n = Object.values(p.zones || {}).filter((z) => z && z.length >= 3).length;
+      const active = p.id === this._map.activeProfile;
+      return `<tr>
+        <td>${this._esc(p.name)} ${active ? '<span class="muted">(active)</span>' : ""}</td>
+        <td>${n} zones</td>
+        <td style="text-align:right">
+          <button data-act="load" data-id="${p.id}">Load</button>
+          <button data-act="update" data-id="${p.id}">Update</button>
+          <button data-act="rename" data-id="${p.id}">Rename</button>
+          <button data-act="delete" data-id="${p.id}">Delete</button>
+        </td></tr>`;
+    }).join("") : `<tr><td colspan="3" class="muted">No profiles yet. Shape your zones on the map, then save them as a profile.</td></tr>`;
+    return `<div class="card" style="margin-bottom:14px">
+        <h3>Zone-shape profiles</h3>
+        <div class="sub">Swappable sets of zone shapes \u2014 "summer", "new sod", "beds only". The map shows the <b>working set</b>; save it as a profile, and load a profile back into the map any time. Heads, boundary and obstacles stay fixed.</div>
+        <div style="margin-top:10px"><b>Working set:</b> ${zcount} zones &nbsp; <span class="muted">active profile: ${this._esc(this._activeName())}</span></div>
+        <div style="margin-top:10px"><button id="saveas" class="save">Save working set as new profile</button></div>
+      </div>
+      <table><thead><tr><th>Profile</th><th>Zones</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+  _wireProfiles() {
+    const body = this.shadowRoot.getElementById("body"); if (!body) return;
+    const sa = body.querySelector("#saveas");
+    if (sa) sa.addEventListener("click", () => this._saveAsProfile());
+    body.querySelectorAll("button[data-act]").forEach((b) => b.addEventListener("click", () => {
+      const id = b.dataset.id;
+      if (b.dataset.act === "load") this._loadProfile(id);
+      else if (b.dataset.act === "update") this._updateProfile(id);
+      else if (b.dataset.act === "rename") this._renameProfile(id);
+      else if (b.dataset.act === "delete") this._deleteProfile(id);
+    }));
+  }
+  _copyZones(z) { return JSON.parse(JSON.stringify(z || {})); }
+  _saveAsProfile() {
+    const name = (prompt("Name this profile (e.g. Summer, New sod, Beds only):") || "").trim();
+    if (!name) return;
+    const id = "p" + Date.now().toString(36);
+    this._map.profiles.push({ id, name, zones: this._copyZones(this._map.zones) });
+    this._map.activeProfile = id; this._saveMap(); this._renderBody();
+  }
+  _updateProfile(id) {
+    const p = this._map.profiles.find((x) => x.id === id); if (!p) return;
+    if (!confirm(`Overwrite "${p.name}" with the current working set?`)) return;
+    p.zones = this._copyZones(this._map.zones); this._map.activeProfile = id; this._saveMap(); this._renderBody();
+  }
+  _loadProfile(id) {
+    const p = this._map.profiles.find((x) => x.id === id); if (!p) return;
+    this._map.zones = this._copyZones(p.zones); this._map.activeProfile = id; this._selZone = null;
+    this._saveMap(); this._tab = "map";
+    for (const el of this.shadowRoot.querySelectorAll("nav button")) el.classList.toggle("on", el.dataset.t === "map");
+    this._renderBody();
+  }
+  _renameProfile(id) {
+    const p = this._map.profiles.find((x) => x.id === id); if (!p) return;
+    const name = (prompt("Rename profile:", p.name) || "").trim(); if (!name) return;
+    p.name = name; this._saveMap(); this._renderBody();
+  }
+  _deleteProfile(id) {
+    const p = this._map.profiles.find((x) => x.id === id); if (!p) return;
+    if (!confirm(`Delete profile "${p.name}"? (The working set on the map is unchanged.)`)) return;
+    this._map.profiles = this._map.profiles.filter((x) => x.id !== id);
+    if (this._map.activeProfile === id) this._map.activeProfile = null;
+    this._saveMap(); this._renderBody();
+  }
 
   /* ---------------- MAP (Leaflet) ---------------- */
   _homeLatLng() {
@@ -427,6 +500,7 @@ class WatershedPanel extends HTMLElement {
       <button id="finishobs">Finish shape</button>
       <select id="zonesel">${opts || '<option value="">(no heads)</option>'}</select>
       <button id="auto">Auto-layout</button><button id="fit">Fit</button>
+      <select id="profsel" title="load a profile"><option value="">Profile: ${this._esc(this._activeName())}</option>${(this._map.profiles||[]).map((p)=>`<option value="${p.id}">Load: ${this._esc(p.name)}</option>`).join("")}</select>
       <span class="spacer"></span>
       <label class="muted" style="font-size:12px">sat URL <input id="saturl" placeholder="https://.../{z}/{x}/{y}?key={key}" style="width:150px" value="${this._esc(sat.url || "")}"></label>
       <input id="satkey" placeholder="key" style="width:70px" value="${this._esc(sat.key || "")}">
@@ -437,6 +511,7 @@ class WatershedPanel extends HTMLElement {
     const ot = tb.querySelector("#obstype"); if (ot) { ot.value = this._obsType || "house"; ot.addEventListener("change", () => { this._obsType = ot.value; }); }
     const fo = tb.querySelector("#finishobs"); if (fo) fo.addEventListener("click", () => { if (this._curObs != null && (this._map.obstacles[this._curObs].points.length < 3)) this._map.obstacles.splice(this._curObs, 1); this._curObs = null; this._redraw(); });
     tb.querySelector("#auto").addEventListener("click", () => this._autoLayout());
+    const ps = tb.querySelector("#profsel"); if (ps) ps.addEventListener("change", () => { if (ps.value) this._loadProfile(ps.value); });
     tb.querySelector("#fit").addEventListener("click", () => this._fit());
     tb.querySelector("#save").addEventListener("click", () => this._saveMap());
     const u = tb.querySelector("#saturl"), k = tb.querySelector("#satkey");

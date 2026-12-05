@@ -6,7 +6,7 @@ API — no cloud account required for anything here.
 
 > **Not affiliated with Irrigreen, Inc.** Watershed is an independent, community-built project for owners of Irrigreen controllers. "Irrigreen" is used only to describe compatibility. Use it with your own equipment and account.
 
-> **Status: v0.6 — geo map editor: auto-layout, obstacles, head orientation, layers.** Live visibility
+> **Status: v0.7 — geo map editor with auto-layout, obstacles, orientation, and swappable profiles.** Live visibility
 > (zones, schedules, run state, diagnostics), plus a real map (Leaflet) centered on
 > your HA home: place heads, draw the yard boundary, edit zone polygons, and
 > auto-generate coverage zones. Saved in Home Assistant.
@@ -42,7 +42,9 @@ A **Watershed** entry appears in the sidebar.
   obstacles** (house, beds, patio) that auto-layout clips zones around, and toggle
   Heads / Boundary / Zones / Obstacles as **layers**. Layout is stored as lat/lng in
   HA. (Wiring to the controller's stored shapes comes next.)
-- **Profiles** — placeholder for swappable zone-shape sets.
+- **Profiles** — save the working set of zone shapes as named profiles ("summer",
+  "new sod", "beds only") and load them back into the map any time; update, rename,
+  delete. Heads, boundary and obstacles stay fixed.
 
 **Entities** (for automations; one device per controller):
 - Sensors: firmware, enabled/running zone counts, active-schedule count, error
