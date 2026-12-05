@@ -325,3 +325,32 @@ class ZonePref:
             soil=str(zt.get("soil") or ""),
             sun=str(zt.get("sun") or ""),
         )
+
+
+UM_PER_FT = 304800  # shape distances are micrometres
+
+
+@dataclass
+class ZoneShape:
+    """A zone's stored outline from /shape/<zone>, in head-relative polar form.
+
+    Each point is (angle_deg, dist_ft): angle is the controller's own angle
+    (0 = the head's mechanical zero; raw units are 1/ang_den of a turn), dist is
+    the throw distance. The shape's UUID is deliberately dropped.
+    """
+    zone: int
+    ang_den: int = 437
+    points: list[dict] = field(default_factory=list)   # [{"angle_deg": float, "dist_ft": float}]
+
+    @classmethod
+    def from_api(cls, zone: int, d: dict) -> "ZoneShape":
+        den = d.get("angDen")
+        den = den if isinstance(den, int) and den > 0 else 437
+        pts = []
+        for p in d.get("points") or []:
+            if not isinstance(p, dict):
+                continue
+            a, r = p.get("ang"), p.get("dist")
+            if isinstance(a, int) and isinstance(r, int) and 0 <= a < den and 0 <= r <= 50 * UM_PER_FT:
+                pts.append({"angle_deg": round(360.0 * a / den, 2), "dist_ft": round(r / UM_PER_FT, 3)})
+        return cls(zone=zone, ang_den=den, points=pts)

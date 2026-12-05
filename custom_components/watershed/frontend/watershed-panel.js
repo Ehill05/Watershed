@@ -454,6 +454,11 @@ class WatershedPanel extends HTMLElement {
     // throw ring around the selected head
     if (sh && this._mode === "zone") L.circle([sh.lat, sh.lng], { radius: MAX_THROW_FT / FT_PER_M, color: "#E0A33C", weight: 1.5, dashArray: "4 4", fill: false, opacity: 0.6 }).addTo(this._lRing);
     // heading arrow + (orient mode) draggable handle
+    this._ctrlOverlay = null;
+    if (sh && (this._mode === "orient" || this._mode === "zone")) {
+      const cl = this._ctrlShapeLL(sh);
+      if (cl) this._ctrlOverlay = L.polygon(cl.map((q) => [q.lat, q.lng]), { color: "#c9d4dc", weight: 2, dashArray: "2 5", fill: false, interactive: false }).addTo(this._lRing);
+    }
     if (sh && (this._mode === "orient" || typeof sh.heading === "number")) this._redrawHeading(sh, this._mode === "orient");
     // heads
     for (const h of this._map.heads) {
@@ -481,9 +486,34 @@ class WatershedPanel extends HTMLElement {
     hm.on("drag", (ev) => {
       const ll = ev.target.getLatLng(); oh.heading = this._bearing(oh.lat, oh.lng, ll.lat, ll.lng); this._dirty = true;
       line.setLatLngs([[oh.lat, oh.lng], [ll.lat, ll.lng]]);
+      if (this._ctrlOverlay) { const cl = this._ctrlShapeLL(oh); if (cl) this._ctrlOverlay.setLatLngs(cl.map((q) => [q.lat, q.lng])); }
       const h = this.shadowRoot.getElementById("hint"); if (h) h.textContent = `Orienting ${oh.zone != null ? "Zone " + oh.zone : "head"}: heading ${oh.heading.toFixed(0)}° (drag the handle to where the head points at startup).`;
     });
     hm.on("dragend", () => this._redraw());
+  }
+
+  /* The controller's stored outline for this head's zone, placed on the map.
+     Shape angles are measured from the head's mechanical zero; h.heading is the
+     compass bearing of that zero (set with Orient head) and h.reverse flips the
+     sweep direction if the head turns the other way. */
+  _ctrlShape(h) {
+    const shapes = (this._data && this._data.zone_shapes) || {};
+    const sh = h && h.zone != null ? shapes[String(h.zone)] : null;
+    return sh && Array.isArray(sh.points) && sh.points.length >= 3 ? sh : null;
+  }
+  _ctrlShapeLL(h) {
+    const sh = this._ctrlShape(h); if (!sh) return null;
+    const hd = typeof h.heading === "number" ? h.heading : 0, dir = h.reverse ? -1 : 1;
+    return sh.points.map((q) => {
+      const d = this._dest(h.lat, h.lng, (hd + dir * q.angle_deg + 360) % 360, q.dist_ft);
+      return { lat: +d.lat.toFixed(7), lng: +d.lng.toFixed(7) };
+    });
+  }
+  _useCtrlShape() {
+    const h = this._selHeadObj(); const cl = this._ctrlShapeLL(h);
+    if (!cl) return;
+    if (this._map.zones[h.zone] && this._map.zones[h.zone].length > 2 && !confirm(`Replace Zone ${h.zone}'s drawn shape with the controller's stored shape?`)) return;
+    this._map.zones[h.zone] = cl; this._dirty = true; this._mode = "zone"; this._renderMapToolbar(); this._redraw();
   }
 
   /* Assign (or swap) a zone number for the selected head. Zone shapes follow their heads. */
@@ -563,6 +593,8 @@ class WatershedPanel extends HTMLElement {
       <select id="obstype" title="obstacle type"><option value="house">House</option><option value="bed">Bed</option><option value="patio">Patio</option><option value="other">Other</option></select>
       <button id="finish">Finish shape</button>
       <select id="zonesel">${opts || '<option value="">(no zones)</option>'}</select>
+      <button id="ctrlshape" title="copy the controller's stored outline for this zone onto the map" ${this._ctrlShape(sh) ? "" : "disabled"}>Use controller shape</button>
+      <button id="flipdir" title="the head sweeps the other way: mirror the controller outline" ${this._ctrlShape(sh) ? "" : "disabled"}>${sh && sh.reverse ? "Sweep: reversed" : "Sweep: normal"}</button>
       <button id="auto">Auto-layout</button><button id="fit">Fit</button>
       <select id="profsel" title="load a profile"><option value="">Profile: ${this._esc(this._activeName())}</option>${(this._map.profiles || []).map((p) => `<option value="${p.id}">Load: ${this._esc(p.name)}</option>`).join("")}</select>
       <span class="spacer"></span>
@@ -580,6 +612,8 @@ class WatershedPanel extends HTMLElement {
     const ot = tb.querySelector("#obstype"); if (ot) { ot.value = this._obsType || "house"; ot.addEventListener("change", () => { this._obsType = ot.value; }); }
     tb.querySelector("#finish").addEventListener("click", () => this._finishShape());
     tb.querySelector("#auto").addEventListener("click", () => this._autoLayout());
+    tb.querySelector("#ctrlshape").addEventListener("click", () => this._useCtrlShape());
+    tb.querySelector("#flipdir").addEventListener("click", () => { const h = this._selHeadObj(); if (!h) return; h.reverse = !h.reverse; this._dirty = true; this._renderMapToolbar(); this._redraw(); });
     const ps = tb.querySelector("#profsel"); if (ps) ps.addEventListener("change", () => { if (ps.value) this._loadProfile(ps.value); });
     tb.querySelector("#fit").addEventListener("click", () => this._fit());
     tb.querySelector("#save").addEventListener("click", () => this._saveMap());
@@ -597,7 +631,7 @@ class WatershedPanel extends HTMLElement {
       head: "Click the map to drop a head. It starts unnumbered (?) — then pick its zone in the “Assign zone” menu.",
       boundary: "Click to add points to this yard area; “Finish shape” closes it so you can start another (for yards in separate pieces). Drag points to adjust; double-click to remove.",
       zone: `Editing ${z}. Click to add a vertex, drag to move, double-click to delete. Dashed ring = ${MAX_THROW_FT} ft throw.`,
-      orient: `Orient a head: click it, then drag the amber handle to where its stream points at startup. ${sh ? "Head selected." : "Click a head."}`,
+      orient: `Orient a head: click it, then drag the amber handle to where its stream points at startup. ${sh ? (this._ctrlShape(sh) ? "The dotted outline is the controller's stored shape: turn the handle (and flip Sweep if it's mirrored) until it lines up with the yard, then Use controller shape." : "Head selected.") : "Click a head."}`,
       obstacle: `Drawing a ${this._obsType || "house"} no-spray area. Click to add points; “Finish shape” completes it. Auto-layout clips zones around these.`,
     };
     let t = map[this._mode] || "";

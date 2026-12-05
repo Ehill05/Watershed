@@ -14,13 +14,13 @@ from dataclasses import dataclass, field
 import aiohttp
 
 from .model import (
-    SystemInfo, Dashboard, ZonesDashboard, Schedules, DeviceStatus, SystemPref, Zone, Schedule, ZonePref,
+    SystemInfo, Dashboard, ZonesDashboard, Schedules, DeviceStatus, SystemPref, Zone, Schedule, ZonePref, ZoneShape,
 )
 
 TIMEOUT = aiohttp.ClientTimeout(total=8)
 # Zone settings change rarely; read them on start-up and then every 15 minutes,
 # one zone at a time, to keep traffic close to what the app itself generates.
-ZONE_PREF_INTERVAL = 15 * 60
+ZONE_PREF_INTERVAL = 15 * 60  # also covers zone shapes
 
 
 class WatershedApiError(Exception):
@@ -37,6 +37,7 @@ class WatershedData:
     device_status: DeviceStatus
     system_pref: SystemPref
     zone_prefs: dict[int, ZonePref] = field(default_factory=dict)
+    zone_shapes: dict[int, ZoneShape] = field(default_factory=dict)
 
     @property
     def zones(self) -> list[Zone]:
@@ -48,6 +49,7 @@ class WatershedApi:
         self._host = host
         self._session = session
         self._zone_prefs: dict[int, ZonePref] = {}
+        self._zone_shapes: dict[int, ZoneShape] = {}
         self._zone_prefs_at = 0.0
 
     async def _get(self, path: str) -> dict:
@@ -84,15 +86,20 @@ class WatershedApi:
             device_status=DeviceStatus.from_api(dev),
             system_pref=SystemPref.from_api(pref),
             zone_prefs=dict(self._zone_prefs),
+            zone_shapes=dict(self._zone_shapes),
         )
 
     async def _refresh_zone_prefs(self, zone_numbers: list[int]) -> None:
-        """Read /sprinkler_pref/<n> sequentially. A zone that fails keeps its last value."""
+        """Read /sprinkler_pref/<n> and /shape/<n> sequentially. A read that fails keeps its last value."""
         for n in zone_numbers:
             if not isinstance(n, int) or not 1 <= n <= 16:
                 continue
             try:
                 self._zone_prefs[n] = ZonePref.from_api(n, await self._get(f"/sprinkler_pref/{n}"))
             except WatershedApiError:
-                continue
+                pass
+            try:
+                self._zone_shapes[n] = ZoneShape.from_api(n, await self._get(f"/shape/{n}"))
+            except WatershedApiError:
+                pass
         self._zone_prefs_at = time.monotonic()

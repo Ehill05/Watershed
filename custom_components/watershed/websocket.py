@@ -36,6 +36,7 @@ def _snapshot(coordinator) -> dict:
         "device_status": asdict(data.device_status),
         "system_pref": asdict(data.system_pref),
         "zone_prefs": {str(n): asdict(p) for n, p in data.zone_prefs.items()},
+        "zone_shapes": {str(n): asdict(p) for n, p in data.zone_shapes.items()},
         "idle": data.device_status.idle,
         "running": data.dashboard.is_running,
     }
