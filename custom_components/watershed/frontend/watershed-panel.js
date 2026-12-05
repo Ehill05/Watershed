@@ -13,6 +13,7 @@
 
 const MAX_POINTS = 50, MAX_THROW_FT = 36, MAX_ZONES = 16;
 const FT_PER_M = 3.28084, M_PER_DEG = 111320;
+const OBSTACLE_TYPES = { house: "#8892a0", bed: "#7a9a5a", patio: "#b6a06a", other: "#9a7db0" };
 const OSM_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const ESRI_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
 
@@ -49,12 +50,13 @@ const AL = {
     }
     return out;
   },
-  zoneFor(h, heads, boundary) {
+  zoneFor(h, heads, boundary, obstacles) {
     const samples = [];
     for (let deg = 0; deg < 360; deg += 2) {
       const th = deg * Math.PI / 180, dx = Math.cos(th), dy = Math.sin(th);
       let r = MAX_THROW_FT;
       if (boundary && boundary.length >= 3) r = Math.min(r, AL.rayToPoly(h.x, h.y, dx, dy, boundary));
+      if (obstacles) for (const ob of obstacles) { if (ob.length >= 3) r = Math.min(r, AL.rayToPoly(h.x, h.y, dx, dy, ob)); }
       for (const j of heads) {
         if (j === h) continue;
         const proj = dx * (j.x - h.x) + dy * (j.y - h.y);
@@ -91,10 +93,10 @@ class WatershedPanel extends HTMLElement {
     if (this._tab === "dashboard" || this._tab === "schedule") this._renderBody(); else this._updateHeader();
   }
   async _loadMap() {
-    const def = { heads: [], boundary: [], zones: {}, satellite: { provider: "none", url: "", layer: "osm" }, center: null };
+    const def = { heads: [], boundary: [], obstacles: [], zones: {}, satellite: { provider: "none", url: "", layer: "osm" }, center: null };
     try { this._map = await this._hass.connection.sendMessagePromise({ type: "watershed/get_map" }); } catch (e) { this._map = def; }
     const m = this._map = (this._map && typeof this._map === "object") ? this._map : def;
-    for (const k of ["heads", "boundary"]) if (!Array.isArray(m[k])) m[k] = [];
+    for (const k of ["heads", "boundary", "obstacles"]) if (!Array.isArray(m[k])) m[k] = [];
     if (!m.zones || typeof m.zones !== "object") m.zones = {};
     if (!m.satellite) m.satellite = def.satellite;
     // migrate away from any old feet-based schema (heads without lat)
@@ -152,6 +154,7 @@ class WatershedPanel extends HTMLElement {
         .hd.sel{border-color:var(--teal);box-shadow:0 0 0 2px var(--teal);}
         .vtx{width:12px;height:12px;border-radius:50%;background:#0b1013;border:2px solid var(--teal);}
         .ohandle{width:14px;height:14px;border-radius:50%;background:var(--amber);border:2px solid #1b222a;}
+        .ovtx{width:11px;height:11px;border-radius:2px;background:#0b1013;border:2px solid #888;}
         .bvtx{width:11px;height:11px;border-radius:50%;background:#0b1013;border:2px solid var(--blue);}
         .leaflet-container{background:#0b1013;font-family:inherit;}
       </style>
@@ -270,12 +273,13 @@ class WatershedPanel extends HTMLElement {
     const sat = this._map.satellite || {};
     if (sat.url) bases["Satellite (custom)"] = L.tileLayer(sat.url.replace("{key}", sat.key || ""), { maxZoom: 22, attribution: "Custom imagery" });
     (sat.layer === "esri" ? esri : (sat.layer === "custom" && bases["Satellite (custom)"]) ? bases["Satellite (custom)"] : osm).addTo(map);
-    L.control.layers(bases).addTo(map);
-    map.on("baselayerchange", (e) => { this._map.satellite.layer = e.name.includes("Esri") ? "esri" : (e.name.includes("custom") ? "custom" : "osm"); this._dirty = true; this._renderMapToolbar(); });
     this._lHeads = L.layerGroup().addTo(map);
     this._lBound = L.layerGroup().addTo(map);
     this._lZones = L.layerGroup().addTo(map);
+    this._lObstacles = L.layerGroup().addTo(map);
     this._lRing = L.layerGroup().addTo(map);
+    L.control.layers(bases, { Heads: this._lHeads, Boundary: this._lBound, Zones: this._lZones, Obstacles: this._lObstacles }).addTo(map);
+    map.on("baselayerchange", (e) => { this._map.satellite.layer = e.name.includes("Esri") ? "esri" : (e.name.includes("custom") ? "custom" : "osm"); this._dirty = true; this._renderMapToolbar(); });
     map.on("click", (e) => this._mapClick(e));
     setTimeout(() => { map.invalidateSize(); this._fit(); this._redraw(); }, 60);
     this._redraw();
@@ -295,12 +299,29 @@ class WatershedPanel extends HTMLElement {
       const poly = this._map.zones[this._selZone] || (this._map.zones[this._selZone] = []);
       if (poly.length < MAX_POINTS) { poly.push(ll); this._dirty = true; this._redraw(); }
     }
+    else if (this._mode === "obstacle") {
+      if (this._curObs == null) { this._map.obstacles.push({ type: this._obsType || "house", points: [ll] }); this._curObs = this._map.obstacles.length - 1; }
+      else { this._map.obstacles[this._curObs].points.push(ll); }
+      this._dirty = true; this._redraw();
+    }
   }
   _nextZone() { const used = new Set(this._map.heads.map((h) => h.zone)); for (let i = 1; i <= MAX_ZONES; i++) if (!used.has(i)) return i; return this._map.heads.length + 1; }
 
   _redraw() {
     const L = window.L, map = this._lmap; if (!L || !map) return;
-    this._lHeads.clearLayers(); this._lBound.clearLayers(); this._lZones.clearLayers(); this._lRing.clearLayers();
+    this._lHeads.clearLayers(); this._lBound.clearLayers(); this._lZones.clearLayers(); this._lObstacles.clearLayers(); this._lRing.clearLayers();
+    // obstacles (no-spray)
+    this._map.obstacles.forEach((ob, oi) => {
+      if (!ob.points || ob.points.length < 2) return;
+      const col = OBSTACLE_TYPES[ob.type] || OBSTACLE_TYPES.other;
+      const lls = ob.points.map((p) => [p.lat, p.lng]);
+      L[ob.points.length >= 3 ? "polygon" : "polyline"](lls, { color: col, weight: 2, fillColor: col, fillOpacity: 0.35 }).addTo(this._lObstacles);
+      if (this._mode === "obstacle" || this._mode === "select") ob.points.forEach((p, i) => {
+        const mk = L.marker([p.lat, p.lng], { draggable: true, icon: L.divIcon({ className: "", html: `<div class="ovtx" style="border-color:${col}"></div>`, iconSize: [11, 11], iconAnchor: [6, 6] }) }).addTo(this._lObstacles);
+        mk.on("drag", (ev) => { const l = ev.target.getLatLng(); ob.points[i] = { lat: +l.lat.toFixed(7), lng: +l.lng.toFixed(7) }; this._dirty = true; this._redraw(); });
+        mk.on("dblclick", (ev) => { L.DomEvent.stop(ev); ob.points.splice(i, 1); if (ob.points.length < 2) this._map.obstacles.splice(oi, 1); this._dirty = true; this._redraw(); });
+      });
+    });
     // boundary
     if (this._map.boundary.length >= 2) {
       const lls = this._map.boundary.map((p) => [p.lat, p.lng]);
@@ -366,9 +387,10 @@ class WatershedPanel extends HTMLElement {
     this._anchor = this._homeLatLng();
     const heads = this._map.heads.map((h) => ({ zone: h.zone, ...this._toFeet(h.lat, h.lng) }));
     const boundary = this._map.boundary.map((p) => this._toFeet(p.lat, p.lng));
+    const obstacles = (this._map.obstacles || []).map((ob) => (ob.points || []).map((p) => this._toFeet(p.lat, p.lng)));
     const zones = {};
     for (const h of heads) {
-      const poly = AL.zoneFor(h, heads, boundary.length >= 3 ? boundary : null);
+      const poly = AL.zoneFor(h, heads, boundary.length >= 3 ? boundary : null, obstacles);
       zones[h.zone] = poly.map((p) => this._toLatLng(p.x, p.y));
     }
     this._map.zones = zones; this._dirty = true; this._redraw();
@@ -384,15 +406,20 @@ class WatershedPanel extends HTMLElement {
     tb.innerHTML = `${m("select", "Select")}${m("head", "Place head")}${m("boundary", "Draw boundary")}
       <button data-mode="zone" class="${this._mode === "zone" ? "on" : ""}">Edit zone</button>
       <button data-mode="orient" class="${this._mode === "orient" ? "on" : ""}">Orient head</button>
+      <button data-mode="obstacle" class="${this._mode === "obstacle" ? "on" : ""}">Draw obstacle</button>
+      <select id="obstype" title="obstacle type"><option value="house">House</option><option value="bed">Bed</option><option value="patio">Patio</option><option value="other">Other</option></select>
+      <button id="finishobs">Finish shape</button>
       <select id="zonesel">${opts || '<option value="">(no heads)</option>'}</select>
       <button id="auto">Auto-layout</button><button id="fit">Fit</button>
       <span class="spacer"></span>
       <label class="muted" style="font-size:12px">sat URL <input id="saturl" placeholder="https://.../{z}/{x}/{y}?key={key}" style="width:150px" value="${this._esc(sat.url || "")}"></label>
       <input id="satkey" placeholder="key" style="width:70px" value="${this._esc(sat.key || "")}">
       <button id="save" class="save">${this._saveMsg || (this._dirty ? "Save*" : "Save")}</button>`;
-    tb.querySelectorAll("button[data-mode]").forEach((b) => b.addEventListener("click", () => { this._mode = b.dataset.mode; this._renderMapToolbar(); this._redraw(); }));
+    tb.querySelectorAll("button[data-mode]").forEach((b) => b.addEventListener("click", () => { if (this._mode === "obstacle" && b.dataset.mode !== "obstacle") this._curObs = null; this._mode = b.dataset.mode; this._renderMapToolbar(); this._redraw(); }));
     const zs = tb.querySelector("#zonesel");
     if (zs) zs.addEventListener("change", () => { this._selZone = parseInt(zs.value, 10); this._mode = "zone"; this._renderMapToolbar(); this._redraw(); });
+    const ot = tb.querySelector("#obstype"); if (ot) { ot.value = this._obsType || "house"; ot.addEventListener("change", () => { this._obsType = ot.value; }); }
+    const fo = tb.querySelector("#finishobs"); if (fo) fo.addEventListener("click", () => { if (this._curObs != null && (this._map.obstacles[this._curObs].points.length < 3)) this._map.obstacles.splice(this._curObs, 1); this._curObs = null; this._redraw(); });
     tb.querySelector("#auto").addEventListener("click", () => this._autoLayout());
     tb.querySelector("#fit").addEventListener("click", () => this._fit());
     tb.querySelector("#save").addEventListener("click", () => this._saveMap());
@@ -409,6 +436,7 @@ class WatershedPanel extends HTMLElement {
       boundary: "Click to add yard-boundary points; drag to adjust; double-click a point to remove.",
       zone: `Editing ${this._selZone ? "Zone " + this._selZone : "(pick a zone / click a head)"}. Click to add a vertex, drag to move, double-click to delete. Dashed ring = ${MAX_THROW_FT} ft throw.`,
       orient: `Orient a head: click it, then drag the amber handle to where its stream points at startup (its angle-zero). ${this._selZone ? "Zone " + this._selZone + " selected." : "Click a head."}`,
+      obstacle: `Drawing a ${this._obsType || "house"} no-spray area. Click to add points; "Finish shape" to complete and start another. Auto-layout clips zones around these. Toggle layers (top-right) to show/hide.`,
     };
     let t = map[this._mode] || "";
     if (this._mode === "zone" && this._selZone) t += `  Points ${(this._map.zones[this._selZone] || []).length} / ${MAX_POINTS}.`;
