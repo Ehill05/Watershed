@@ -6,7 +6,7 @@ API — no cloud account required for anything here.
 
 > **Not affiliated with Irrigreen, Inc.** Watershed is an independent, community-built project for owners of Irrigreen controllers. "Irrigreen" is used only to describe compatibility. Use it with your own equipment and account.
 
-> **Status: v0.14 — yard-map home screen, zone pages and settings; reads your real zone shapes from the controller; geo map editor with multi-area yards, assign-after-placement heads, auto-layout, auto-fit of the controller's real head shapes, obstacles, orientation, and swappable profiles.** Live visibility
+> **Status: v0.15 — yard-map home screen, zone pages and settings; reads your real zone shapes from the controller; geo map editor with multi-area yards, assign-after-placement heads, auto-layout, auto-fit of the controller's real head shapes, obstacles, orientation, and swappable profiles.** Live visibility
 > (zones, schedules, run state, diagnostics), plus a real map (Leaflet) centered on
 > your HA home: place heads, draw one or more yard areas, edit zone polygons, and
 > auto-generate coverage zones. Saved in Home Assistant.
@@ -39,9 +39,12 @@ download a copy. Restoring it to the controller arrives with the control phase
 
 ## Screens
 
-- **Yard** (home): the map at half width with a status box beside it (watering
-  or idle, last run, rain/freeze sensor, errors, every zone's status). Zones are
-  coloured by live status; click a zone or head for a summary and its zone page.
+- **Yard** (home): the map, sized to your window, with an overview beside it. While
+  a zone waters, the overview shows that zone's shape filling in, the percent done and
+  time left, estimated from Watershed's own record of that zone's past runs (or, until
+  there is one, roughly from the controller's last full run). Below that: last run,
+  rain/freeze sensor, errors and every zone's status. Click a zone or head for a
+  summary and its zone page.
 - **Demo run**: on the Yard view, a Demo run button sweeps through the zones as if
   watering — each zone lights up with a spray fan sweeping across it from its head —
   plus a Build animation in which every zone grows out from its head at the same pace
@@ -56,7 +59,8 @@ download a copy. Restoring it to the controller arrives with the control phase
   **Auto-fit** does that for every zone at once: it turns each head's real controller
   shape (and, if you allow it, moves the head up to 2, 5 or 10 ft) until the zones fill
   your yard and fit against each other with the least gap, overlap and spray off the
-  yard, then reports coverage and offers Undo. A "Show" row toggles layers and the
+  yard, then reports coverage and offers Undo. **Check coverage** measures the zones
+  as drawn (dry lawn, overlap by zone pair, spray off the yard) and shades it on the map. A "Show" row toggles layers and the
   base map; buttons under the zoom controls fit the map to your yard and measure
   distances in feet, and a scale bar shows the map's scale.
 - **Zones**: a card per zone with its controller shape; each zone has its own page

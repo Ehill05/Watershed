@@ -57,3 +57,17 @@ behaviour that depends on them is trusted. Each entry says how to check it.
   heads off by up to 1.5 ft: about 90% overlap with the true layout). Check that
   the headings it finds match the heads' real startup direction before relying on
   them for anything beyond the map.
+
+## Shape direction (clockwise or counter-clockwise)
+- Settings → Zone shapes. Compare a lopsided zone's outline on its Watershed zone
+  page with the same zone in the Irrigreen app; a mirror image means the other
+  setting. Early fitting suggests most zones fit better reversed, which points to
+  counter-clockwise.
+
+## Run progress (spring)
+- Progress is estimated from Watershed's own record of past runs (polled every 30 s,
+  so times are to about ±30 s), or roughly from the controller's last full run.
+  Watch a real run: check `/device_status` workers (`cmdData`, `desc`) and the zones
+  dashboard for a revolution or time-remaining field; if one exists, use it instead.
+- Check which form `running_zones` / `running_schedules` take while running (the
+  run log accepts plain numbers or objects with a `zone` field).

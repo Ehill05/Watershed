@@ -10,6 +10,7 @@ from .backup import MasterBackup
 from .const import DOMAIN
 from .coordinator import WatershedCoordinator
 from .panel import async_register_panel, async_remove_panel
+from .runlog import RunLog
 from .websocket import async_register_ws
 
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BINARY_SENSOR]
@@ -26,6 +27,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: WatershedConfigEntry) ->
     # One-time master backup of the controller's original zones and settings.
     coordinator.master_backup = MasterBackup(hass, coordinator)
     await coordinator.master_backup.async_start()
+
+    # Watch the controller's own runs so the panel can estimate how far along a zone is.
+    coordinator.run_log = RunLog(hass, coordinator)
+    entry.async_on_unload(await coordinator.run_log.async_start())
 
     # Backend API + sidebar panel (registered once, shared across entries).
     async_register_ws(hass)

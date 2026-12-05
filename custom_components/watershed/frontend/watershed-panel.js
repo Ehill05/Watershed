@@ -16,9 +16,10 @@ const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
 const AF_OUT = 2, AF_OBS = 3, AF_OVL = 0.5;
+const DEMO_DWELL = 4.5;      // seconds of demo time each zone waters
 const FT_PER_M = 3.28084, M_PER_DEG = 111320;
 const OBSTACLE_TYPES = { house: "#8892a0", bed: "#7a9a5a", patio: "#b6a06a", other: "#9a7db0" };
-const DEFAULT_SETTINGS = { hideSchedules: false, layers: { heads: true, zones: true, areas: true, obstacles: true } };
+const DEFAULT_SETTINGS = { hideSchedules: false, shapeCCW: false, layers: { heads: true, zones: true, areas: true, obstacles: true } };
 const PRETTY = { grass_cool_weather: "Cool-season grass", grass_warm_weather: "Warm-season grass", sun_all: "Full sun", sun_partial: "Partial sun", sun_shade: "Shade" };
 const OSM_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const ESRI_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
@@ -133,12 +134,9 @@ const AL = {
     const samples = [];
     for (let deg = 0; deg < 360; deg += 2) {
       const th = deg * Math.PI / 180, dx = Math.cos(th), dy = Math.sin(th);
-      // the head's own reach: its controller shape when it's oriented, else its longest throw
-      let r = h.maxR || MAX_THROW_FT;
-      if (h.polar) {
-        let a = h.dir * ((90 - deg) - h.hd); a -= 360 * Math.floor(a / 360);
-        r = Math.min(r, h.polar[a | 0]);
-      }
+      // what the head could reach: the heads' full 30 ft, in every direction. (The
+      // controller's stored shapes are for Auto-fit; Auto-layout plans from scratch.)
+      let r = MAX_THROW_FT;
       if (boundary && boundary.length >= 3) r = Math.min(r, AL.reachIn(boundary, h.x, h.y, dx, dy, 3));
       if (obstacles) for (const ob of obstacles) { if (ob.length >= 3) r = Math.min(r, AL.rayToPoly(h.x, h.y, dx, dy, ob)); }
       for (const j of heads) {
@@ -175,7 +173,7 @@ class WatershedPanel extends HTMLElement {
     this._hass = h;
     if (!this._built) { this._built = true; this._build(); this._refresh(); this._loadMap(); this._timer = setInterval(() => this._refresh(), 10000); }
   }
-  disconnectedCallback() { if (this._timer) clearInterval(this._timer); if (this._lmap) { this._lmap.remove(); this._lmap = null; } }
+  disconnectedCallback() { this._tickLive(false); if (this._timer) clearInterval(this._timer); if (this._lmap) { this._lmap.remove(); this._lmap = null; } }
 
   async _refresh() {
     if (!this._hass) return;
@@ -231,7 +229,7 @@ class WatershedPanel extends HTMLElement {
       <style>
         :host{--bg:#0E1318;--panel:#172029;--line:#263240;--ink:#E8EEF2;--sub:#8CA0AD;--teal:#35D0A5;--green:#5fbf2f;--blue:#4FA8E8;--amber:#E0A33C;
               display:block;height:100%;background:var(--bg);color:var(--ink);font-family:Inter,Roboto,system-ui,sans-serif;}
-        .wrap{max-width:1180px;margin:0 auto;padding:16px 20px 60px;}
+        .wrap{max-width:1180px;margin:0 auto;padding:16px 20px 60px;} .wrap.wide{max-width:none;}
         header{display:flex;align-items:center;gap:14px;padding:6px 0 14px;}
         header h1{font-size:18px;font-weight:700;margin:0;}
         .pill{margin-left:auto;font-size:12px;padding:4px 10px;border-radius:999px;background:#13241c;color:var(--teal);border:1px solid #1d3a2c;}
@@ -272,12 +270,12 @@ class WatershedPanel extends HTMLElement {
         .ws-mtip span{font-weight:400;color:var(--sub);} .ws-mtip::before{display:none;}
         .afrep{background:#121a21;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0 0 8px;font-size:13px;display:flex;gap:12px;align-items:center;}
         .afrep .st{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;flex:1;min-width:0;} .afrep .act{display:flex;gap:6px;flex:none;}
-        .afrep b{color:var(--ink);} .afrep .m{color:var(--sub);} .afrep .bad{color:#f2c879;}
+        .afrep b{color:var(--ink);} .afrep .sw{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px;} .afrep .m{color:var(--sub);} .afrep .bad{color:#f2c879;}
         .chip{font-size:12px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:#121a21;color:var(--sub);cursor:pointer;}
         .chip.on{color:var(--ink);border-color:#35506a;background:#1a2733;}
         .hint{color:var(--sub);font-size:12px;margin:6px 0;}
         .status{display:flex;flex-wrap:wrap;gap:18px;font-size:13px;margin:0 0 10px;color:var(--sub);} .status b{color:var(--ink);font-weight:600;}
-        #lmap{width:100%;height:560px;border:1px solid var(--line);border-radius:12px;background:#0b1013;}
+        #lmap{width:100%;height:clamp(460px, calc(100vh - 300px), 1600px);border:1px solid var(--line);border-radius:12px;background:#0b1013;box-sizing:border-box;}
         .hd{width:22px;height:22px;border-radius:50%;background:var(--amber);color:#1b222a;font:700 12px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid #1b222a;box-shadow:0 0 0 1px #0007;}
         .hd.sel{border-color:var(--teal);box-shadow:0 0 0 2px var(--teal);}
         .hd.un{background:#5b6670;color:#e8eef2;} .hd.run{background:var(--green);}
@@ -288,8 +286,17 @@ class WatershedPanel extends HTMLElement {
         .bvtx{width:11px;height:11px;border-radius:50%;background:#0b1013;border:2px solid var(--blue);}
         .leaflet-container{background:#0b1013;font-family:inherit;}
         .zinfo{margin-top:10px;}
-        .yard{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start;} @media (max-width:860px){.yard{grid-template-columns:1fr;}}
-        #lmap.small{height:440px;}
+        .yard{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;align-items:start;}
+        .yard #lmap, .yard .ystat{height:clamp(420px, calc(100vh - 250px), 1600px);}
+        .ystat{box-sizing:border-box;overflow:auto;padding:14px;}
+        @media (max-width:860px){.yard{grid-template-columns:1fr;} .yard .ystat{height:auto;}}
+        .ys-head{display:flex;align-items:center;gap:8px;margin-bottom:10px;} .ys-head h3{margin:0;font-size:16px;}
+        .actz{background:#121a21;border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:12px;}
+        .actz .nm{font-size:14px;font-weight:600;margin-bottom:6px;}
+        .actz svg{display:block;width:100%;height:auto;}
+        .actz .pct{display:flex;align-items:baseline;gap:8px;margin-top:6px;} .actz .pct b{font-size:24px;}
+        .actz .bar{height:5px;border-radius:3px;background:#1d2a33;margin:6px 0 4px;overflow:hidden;} .actz .bar i{display:block;height:100%;width:0;background:var(--green);}
+        .zline.cur{background:#16251a;}
         .demobar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 0;}
         .demobar input[type=range]{accent-color:var(--teal);}
         .zline{display:flex;align-items:center;gap:8px;font-size:13px;padding:4px 2px;cursor:pointer;border-radius:6px;} .zline:hover{background:#1d2a33;} .zline span:last-child{margin-left:auto;}
@@ -335,6 +342,8 @@ class WatershedPanel extends HTMLElement {
 
   _renderBody() {
     const body = this.shadowRoot.getElementById("body"); if (!body) return;
+    const wrap = this.shadowRoot.querySelector(".wrap"); if (wrap) wrap.classList.toggle("wide", this._tab === "yard" || this._tab === "editor");
+    if (this._tab !== "yard") this._tickLive(false);
     this._updateHeader();
     if (this._tab === "yard") { this._edit = false; return this._renderMap(body); }
     if (this._tab === "editor") { this._edit = true; return this._renderMap(body); }
@@ -398,7 +407,7 @@ class WatershedPanel extends HTMLElement {
     const R = Math.max(MAX_THROW_FT, far) + 1, k = (size / 2 - 4) / R, c = size / 2;
     const ring = `<circle cx="${c}" cy="${c}" r="${MAX_THROW_FT * k}" fill="none" stroke="#5a4520" stroke-dasharray="3 4"/>`;
     if (!s || !s.points || s.points.length < 3) return `<svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}">${ring}<circle cx="${c}" cy="${c}" r="4" fill="#E0A33C"/>${size >= 150 ? `<text x="${c}" y="${c + 22}" fill="#8CA0AD" font-size="11" text-anchor="middle">no shape from controller yet</text>` : ""}</svg>`;
-    const pts = s.points.map((q) => { const a = q.angle_deg * Math.PI / 180; return `${(c + Math.sin(a) * q.dist_ft * k).toFixed(1)},${(c - Math.cos(a) * q.dist_ft * k).toFixed(1)}`; }).join(" ");
+    const sd = this._sysDir(), pts = s.points.map((q) => { const a = q.angle_deg * Math.PI / 180; return `${(c + sd * Math.sin(a) * q.dist_ft * k).toFixed(1)},${(c - Math.cos(a) * q.dist_ft * k).toFixed(1)}`; }).join(" ");
     return `<svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}">${ring}<polygon points="${pts}" fill="#35D0A522" stroke="#35D0A5" stroke-width="1.5"/><line x1="${c}" y1="${c}" x2="${c}" y2="${c - MAX_THROW_FT * k}" stroke="#E0A33C" stroke-width="1" stroke-dasharray="2 3"/><circle cx="${c}" cy="${c}" r="4" fill="#E0A33C"/></svg>`;
   }
   _zonesList() {
@@ -429,7 +438,7 @@ class WatershedPanel extends HTMLElement {
         ${prev != null ? `<button class="back" data-zone="${prev}">‹ Zone ${prev}</button>` : ""}${next != null ? `<button class="back" data-zone="${next}">Zone ${next} ›</button>` : ""}</div>
       <div class="zrow" style="margin-bottom:12px"><span class="dot ${running ? "on" : ""}"></span><h2 style="margin:0;font-size:18px">${n}. ${this._esc(name)}</h2><span class="muted" style="font-size:13px">${this._esc(z.status)}</span></div>
       <div class="zpage">
-        <div class="card"><h3>Shape</h3><div class="sub">Stored on the controller; head at centre, dashed ring = ${MAX_THROW_FT} ft (the heads' maximum throw), dotted line = the head's zero direction.</div>
+        <div class="card"><h3>Shape</h3><div class="sub">Stored on the controller; head at centre, dashed ring = ${MAX_THROW_FT} ft (the heads' maximum throw), dotted line = the head's zero direction. If this outline is a mirror image of the same zone in the Irrigreen app, switch <b>Zone shapes</b> in Settings.</div>
           <div style="display:flex;justify-content:center;margin:10px 0">${this._shapeSvg(s, 300)}</div>
           ${row("Points", pts ? pts + " / " + MAX_POINTS : "—")}${row("Longest throw", maxR)}${row("Start angle", p && p.start_angle_deg != null ? p.start_angle_deg + "°" : "—")}${this._throwNote(s)}</div>
         <div>
@@ -438,7 +447,7 @@ class WatershedPanel extends HTMLElement {
               + row("Plant", this._esc(this._pretty(p.plant))) + row("Soil", this._esc(this._pretty(p.soil, "soil"))) + row("Sun", this._esc(this._pretty(p.sun, "sun")))
               + row("Flow restrictor", p.has_flow_restrictor ? "Yes" : "No") : `<div class="muted" style="margin-top:8px">Zone settings not read yet (they refresh every 15 minutes).</div>`}</div>
           ${hide || !bars ? "" : `<div class="card" style="margin-bottom:12px"><h3>Irrigreen schedules</h3><div class="sub">Passes per controller schedule.</div><div class="revs" style="max-width:240px">${bars}</div></div>`}
-          <div class="card" style="margin-bottom:12px"><h3>Run history</h3><div class="sub">Not recorded yet — Watershed will log runs (when, how many passes, triggered by what) once it starts them in the control phase.</div></div>
+          ${this._runHistoryCard(n)}
           <div class="card"><h3>Water usage</h3><div class="sub">Not measured yet — needs a flow figure per pass; arrives with the usage/cost work.</div></div>
         </div>
       </div>`;
@@ -471,6 +480,11 @@ class WatershedPanel extends HTMLElement {
       <div class="card" style="margin-bottom:12px"><h3>Irrigreen schedules</h3>
         <label class="chk"><input type="checkbox" id="s_hide" ${st.hideSchedules ? "checked" : ""}> Hide the controller's own schedules in Watershed</label>
         <div class="sub">For when Watershed runs your watering. Nothing on the controller changes; if a schedule there is switched on, Watershed still warns you so you don't water twice.</div>
+      </div>
+      <div class="card" style="margin-bottom:12px"><h3>Zone shapes</h3>
+        <div class="sub">Which way the controller's stored shapes turn. To check, compare a lopsided zone's outline on its zone page with the same zone in the Irrigreen app: if Watershed's is a mirror image, choose the other setting. Heads you've already lined up keep their current look.</div>
+        <label class="chk"><input type="radio" name="s_dir" value="cw" ${st.shapeCCW ? "" : "checked"}> Clockwise</label>
+        <label class="chk"><input type="radio" name="s_dir" value="ccw" ${st.shapeCCW ? "checked" : ""}> Counter-clockwise</label>
       </div>
       <div class="card" style="margin-bottom:12px" id="backupcard"><h3>Master backup</h3><div class="muted">Checking\u2026</div></div>
       ${this._featuresCard()}
@@ -535,6 +549,13 @@ class WatershedPanel extends HTMLElement {
       this._map.satellite.url = r.getElementById("s_url").value.trim();
       this._map.satellite.key = r.getElementById("s_key").value.trim();
       this._map.settings.hideSchedules = r.getElementById("s_hide").checked;
+      const ccw = (r.querySelector('input[name="s_dir"]:checked') || {}).value === "ccw";
+      if (ccw !== !!this._map.settings.shapeCCW) {
+        // heads already lined up (by Fit shape / Auto-fit, or flipped by hand) keep their
+        // look; the rest take the new convention
+        for (const h of this._map.heads) if (h.calibrated || h.reverse === true) h.reverse = !h.reverse;
+        this._map.settings.shapeCCW = ccw;
+      }
       this._renderNav(); this._saveMap();
     });
   }
@@ -645,7 +666,8 @@ class WatershedPanel extends HTMLElement {
   async _renderMap(body) {
     if (!this._map) { body.innerHTML = `<div class="muted">Loading map...</div>`; return; }
     if (!this._edit) {
-      body.innerHTML = `<div class="yard"><div><div class="layers" id="layers"></div><div id="lmap" class="small"></div><div class="demobar" id="demobar"></div><div class="zinfo" id="zinfo"></div></div>
+      body.innerHTML = `<div class="layers" id="layers"></div>
+        <div class="yard"><div><div id="lmap"></div><div class="demobar" id="demobar"></div><div class="zinfo" id="zinfo"></div></div>
         <div class="card ystat" id="status"></div></div>`;
     } else {
       body.innerHTML = `<div id="tb"></div><div class="layers" id="layers"></div><div class="hint" id="hint"></div><div id="afreport"></div><div id="lmap"></div>
@@ -662,14 +684,20 @@ class WatershedPanel extends HTMLElement {
     if (!d) { el.innerHTML = `<h3>Status</h3><div class="muted">Connecting\u2026</div>`; return; }
     const st = this._settings();
     const running = d.zones.filter((z) => z.is_running);
+    const demo = this._anim && this._anim.demo ? this._anim : null;
+    const act = demo ? demo.zones[demo.idx] : (running.length ? running[0].zone : null);
+    this._seen = this._seen || {};                         // when this panel first saw each running zone
+    for (const z of running) if (!this._seen[z.zone]) this._seen[z.zone] = Date.now();
+    for (const k of Object.keys(this._seen)) if (!running.some((z) => z.zone === +k)) delete this._seen[k];
     const onScheds = (d.schedules || []).filter((s) => s.enabled);
     const warn = st.hideSchedules && onScheds.length ? `<div class="warn" style="margin:10px 0 0">${onScheds.length} Irrigreen schedule${onScheds.length > 1 ? "s are" : " is"} still switched on in the controller (${onScheds.map((s) => this._esc(s.name)).join(", ")}). Turn ${onScheds.length > 1 ? "them" : "it"} off in the Irrigreen app if Watershed is handling your watering.</div>` : "";
     const row = (k, v) => v ? `<div class="kv"><span>${k}</span><span>${v}</span></div>` : "";
     const zones = d.zones.map((z) => { const m = this._zoneMeta(z.zone);
-      return `<div class="zline" data-zone="${z.zone}"><span class="dot ${m.running ? "on" : ""}"></span><span>${z.zone}. ${this._esc(m.name)}</span><span class="muted">${this._esc(z.status)}</span></div>`; }).join("");
+      return `<div class="zline ${z.zone === act ? "cur" : ""}" data-zone="${z.zone}"><span class="dot ${m.running || z.zone === act ? "on" : ""}"></span><span>${z.zone}. ${this._esc(m.name)}</span><span class="muted">${demo && z.zone === act ? "demo" : this._esc(z.status)}</span></div>`; }).join("");
     const rain = this._rainState();
-    el.innerHTML = `<div class="zrow" style="margin-bottom:8px"><h3 style="margin:0;font-size:16px">${running.length ? "Watering" : "Idle"}</h3>
-        ${running.length ? `<span class="muted">${running.map((z) => this._esc(this._zoneMeta(z.zone).name)).join(", ")}</span>` : ""}</div>
+    el.innerHTML = `<div class="ys-head"><span class="dot ${act != null ? "on" : ""}"></span><h3>${demo ? "Demo run" : running.length ? "Watering" : "Idle"}</h3>
+        ${running.length > 1 && !demo ? `<span class="muted">${running.length} zones</span>` : ""}</div>
+      ${act != null ? `<div class="actz" id="actblock"></div>` : ""}
       ${row("Last run", this._lastRunText(d))}
       ${row("Rain/freeze sensor", rain ? `<b>${rain.some((x) => x) ? "tripped" : "clear"}</b>` : "")}
       ${row("Errors", d.dashboard.error_count ? `<b style="color:#f6a">${d.dashboard.error_count}</b>` : "none")}
@@ -679,6 +707,79 @@ class WatershedPanel extends HTMLElement {
       <button class="b" id="toeditor" style="margin-top:12px">Open map editor \u2192</button>`;
     el.querySelectorAll("[data-zone]").forEach((z) => z.addEventListener("click", () => { this._zonePage = parseInt(z.dataset.zone, 10); this._goTab("zones"); }));
     el.querySelector("#toeditor").addEventListener("click", () => this._goTab("editor"));
+    this._act = null;
+    if (act != null) this._renderActive(act, !!demo);
+    this._tickLive(!demo && running.length > 0);
+  }
+  /* The active zone: its shape as on the map (north up), filling in as it waters, with
+     percent done and time left. Demo: exact. A real run: estimated from Watershed's own
+     record of this zone's past runs, or roughly from the controller's last full run. */
+  _renderActive(n, demo) {
+    const box = this.shadowRoot.getElementById("actblock"); if (!box) return;
+    const c = this._map ? this._demoCur(n) : null;
+    let svg = `<div class="muted" style="font-size:12px">No shape on the map for this zone yet.</div>`;
+    if (c) {
+      const fin = this._map.zones[n].map((p) => ({ x: (p.lng - c.o.lng) * c.kx, y: (p.lat - c.o.lat) * c.ky }));
+      const xs = fin.map((p) => p.x).concat(0), ys = fin.map((p) => p.y).concat(0);
+      const minx = Math.min(...xs), maxx = Math.max(...xs), miny = Math.min(...ys), maxy = Math.max(...ys);
+      const W = 268, pad = 8, sc = Math.min((W - 2 * pad) / Math.max(1, maxx - minx), 170 / Math.max(1, maxy - miny));
+      const H = Math.round((maxy - miny) * sc + 2 * pad), X = (x) => (pad + (x - minx) * sc + (W - 2 * pad - (maxx - minx) * sc) / 2).toFixed(1), Y = (y) => (pad + (maxy - y) * sc).toFixed(1);
+      svg = `<svg viewBox="0 0 ${W} ${H}" aria-label="Zone ${n} shape"><polygon id="actfill" points="${fin.map((p) => X(p.x) + "," + Y(p.y)).join(" ")}" fill="#5fbf2f" fill-opacity="0.1" stroke="#5fbf2f" stroke-width="2" stroke-linejoin="round"/><circle cx="${X(0)}" cy="${Y(0)}" r="4.5" fill="#E0A33C" stroke="#1b222a" stroke-width="2"/></svg>`;
+    }
+    box.innerHTML = `<div class="nm">${n}. ${this._esc(this._zoneMeta(n).name)}</div>${svg}
+      <div class="pct"><b id="actpct">\u2014</b><span class="muted" id="actleft"></span></div>
+      <div class="bar"><i id="actbar"></i></div><div class="sub" id="actbasis"></div>`;
+    this._act = { n, demo };
+    this._updateActive();
+  }
+  _runHistoryCard(n) {
+    const z = (((this._data || {}).run_log || {}).zones || {})[String(n)];
+    if (!z || !z.count) return `<div class="card" style="margin-bottom:12px"><h3>Run history</h3><div class="sub">None yet. Watershed records when this zone runs (from the controller's own schedules too) and uses it to estimate progress while it waters.</div></div>`;
+    const rows = z.recent.map((r) => { const t = new Date(r.start);
+      return `<div class="kv"><span>${isNaN(t) ? "\u2014" : t.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " " + t.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</span><span>${this._fmtDur(r.secs)}${r.sched ? " \u00b7 schedule " + this._esc(r.sched) : ""}</span></div>`; }).join("");
+    return `<div class="card" style="margin-bottom:12px"><h3>Run history</h3>
+      <div class="sub">${z.count} run${z.count > 1 ? "s" : ""} recorded \u00b7 typically <b>${this._fmtDur(z.typical_secs)}</b>. Times are to within about 30 seconds.</div>
+      <div style="margin-top:6px">${rows}</div></div>`;
+  }
+  _fmtDur(sec) { sec = Math.max(0, Math.round(sec)); return sec < 90 ? sec + " s" : Math.round(sec / 60) + " min"; }
+  _runEstimate(n) {
+    const d = this._data || {}, log = d.run_log || {}, act = (log.active || {})[String(n)];
+    const start = act ? Date.parse(act.start) : ((this._seen || {})[n] || Date.now());
+    const el = Math.max(0, (Date.now() - start) / 1000), z = (log.zones || {})[String(n)];
+    let tot = null, basis = "";
+    if (z && z.typical_secs) {
+      const same = act && act.sched && z.by_sched && z.by_sched[act.sched];
+      tot = same || z.typical_secs; const k = Math.min(z.count, 5);
+      basis = `Estimate: typical of ${k} past run${k > 1 ? "s" : ""}${same ? " of this schedule" : ""} for this zone.`;
+    } else {
+      // no history yet: share the controller's last full run out by each zone's passes
+      const lr = (d.dashboard && d.dashboard.last_run) || {}, du = lr.duration || {};
+      const secs = (du.hours || 0) * 3600 + (du.minutes || 0) * 60;
+      const revs = (zz) => Math.max(0, ...((zz && zz.schedule_revs) || [0]));
+      const total = (d.zones || []).reduce((a, zz) => a + revs(zz), 0), mine = revs((d.zones || []).find((zz) => zz.zone === n));
+      if (secs > 0 && total > 0 && mine > 0) { tot = secs * mine / total; basis = "Rough estimate from the controller's last full run \u2014 gets better as Watershed records this zone's runs."; }
+      else basis = "No estimate yet \u2014 Watershed learns each zone's run time as it watches them.";
+    }
+    return { el, tot, pct: tot ? Math.min(0.99, el / tot) : null, basis };
+  }
+  _updateActive() {
+    const a = this._act, r = this.shadowRoot; if (!a || !r.getElementById("actblock")) return;
+    let p = null, left = "", basis = "";
+    if (a.demo) {
+      const an = this._anim; if (!an || !an.demo) return;
+      p = Math.min(1, an.zoneTime / DEMO_DWELL); left = "demo"; basis = "Preview only \u2014 nothing is running.";
+    } else {
+      const e = this._runEstimate(a.n); p = e.pct; basis = e.basis;
+      left = e.tot ? `about ${this._fmtDur(e.tot - e.el)} left` : `${this._fmtDur(e.el)} so far`;
+    }
+    const set = (id, v) => { const x = r.getElementById(id); if (x) x.textContent = v; };
+    set("actpct", p == null ? "\u2014" : Math.round(p * 100) + "%"); set("actleft", left); set("actbasis", basis);
+    const bar = r.getElementById("actbar"); if (bar) bar.style.width = ((p || 0) * 100).toFixed(1) + "%";
+    const f = r.getElementById("actfill"); if (f) f.setAttribute("fill-opacity", (0.1 + 0.45 * (p || 0)).toFixed(3));
+  }
+  _tickLive(on) {                    // a real run: tick the overview once a second
+    if (on && !this._liveTimer) this._liveTimer = setInterval(() => this._updateActive(), 1000);
+    if (!on && this._liveTimer) { clearInterval(this._liveTimer); this._liveTimer = null; }
   }
   _lastRunText(d) {
     const lr = (d.dashboard && d.dashboard.last_run) || {}; if (!lr.time_stamp) return "";
@@ -864,6 +965,7 @@ class WatershedPanel extends HTMLElement {
     this._anim = null;
     if (this._lAnim) this._lAnim.clearLayers();
     if (a && a.cancel) a.cancel();          // Auto-fit: drop its preview, change nothing
+    if (a && a.demo) this._renderStatus();
   }
   _renderDemoBar() {
     const el = this.shadowRoot.getElementById("demobar"); if (!el || !this._map) return;
@@ -976,11 +1078,12 @@ class WatershedPanel extends HTMLElement {
   _demoFrame() {
     const a = this._anim; if (!a || !a.demo || !a.playing) return;
     const L = window.L, now = performance.now(), dt = Math.min(0.05, (now - a.last) / 1000); a.last = now;
-    const sp = a.speed || 1, dwell = 4.5;
+    const sp = a.speed || 1, dwell = DEMO_DWELL;
     a.zoneTime += dt * sp;
     if (a.zoneTime > dwell) { a.zoneTime = 0; a.idx = (a.idx + 1) % a.zones.length; }
     const n = a.zones[a.idx];
-    if (a.curIdx !== a.idx) { a.cur = this._demoCur(n); a.curIdx = a.idx; }
+    if (a.curIdx !== a.idx) { a.cur = this._demoCur(n); a.curIdx = a.idx; this._renderStatus(); }
+    else if (now - (a.ui || 0) > 100) { a.ui = now; this._updateActive(); }
     const c = a.cur;
     for (const [zn, poly] of Object.entries(this._zonePolys)) {
       const active = +zn === n;
@@ -1009,6 +1112,9 @@ class WatershedPanel extends HTMLElement {
 
   _redraw() {
     const L = window.L, map = this._lmap; if (!L || !map) return;
+    if (this._covLayer && this._covSig !== JSON.stringify(this._map.zones)) {      // shading no longer matches the zones
+      this._clearCoverage(); if (this._afReport && this._afReport.kind === "coverage") { this._afReport.stale = true; this._renderAfReport(); }
+    }
     this._lHeads.clearLayers(); this._lBound.clearLayers(); this._lZones.clearLayers(); this._lObstacles.clearLayers(); this._lRing.clearLayers();
     this._zonePolys = {}; this._headMk = {}; if (this._lAnim && !(this._anim && this._anim.demo)) this._lAnim.clearLayers();
     // while an animation or Auto-fit runs, or the ruler is out, draw no edit handles
@@ -1056,7 +1162,7 @@ class WatershedPanel extends HTMLElement {
       this._fitPoly = L.polygon(this._ctrlShapeLL(sh).map((p) => [p.lat, p.lng]), { color: "#35D0A5", weight: 3, fillOpacity: 0.2 }).addTo(this._lZones);
     }
     if (live && this._isFitting()) this._drawFitHandle(sh);
-    if (live && sh && this._edit && (this._mode === "zone" || this._mode === "orient")) L.circle([sh.lat, sh.lng], { radius: this._throwFt(sh) / FT_PER_M, color: "#E0A33C", weight: 1.5, dashArray: "4 4", fill: false, opacity: 0.6, interactive: false }).addTo(this._lRing);
+    if (live && sh && this._edit && (this._mode === "zone" || this._mode === "orient")) L.circle([sh.lat, sh.lng], { radius: MAX_THROW_FT / FT_PER_M, color: "#E0A33C", weight: 1.5, dashArray: "4 4", fill: false, opacity: 0.6, interactive: false }).addTo(this._lRing);
     this._ctrlOverlay = null;
     if (live && sh && this._edit && (this._mode === "orient" || (this._mode === "zone" && !this._isFitting()))) {
       const cl = this._ctrlShapeLL(sh);
@@ -1110,20 +1216,19 @@ class WatershedPanel extends HTMLElement {
      Shape angles are measured from the head's mechanical zero; h.heading is the
      compass bearing of that zero (set with Orient head) and h.reverse flips the
      sweep direction if the head turns the other way. */
+  /* Which way the controller's shape angles turn. Settings holds the system-wide
+     convention (clockwise until shown otherwise); each head's "Sweep: reversed" flips
+     it for that head only. */
+  _sysDir() { return this._settings().shapeCCW ? -1 : 1; }
+  _dirOf(h) { return (h && h.reverse ? -1 : 1) * this._sysDir(); }
   _ctrlShape(h) {
     const shapes = (this._data && this._data.zone_shapes) || {};
     const sh = h && h.zone != null ? shapes[String(h.zone)] : null;
     return sh && Array.isArray(sh.points) && sh.points.length >= 3 ? sh : null;
   }
-  /* This head's maximum throw: the longest point of its controller shape, or the
-     Irrigreen 30 ft maximum when the controller has no shape for it yet. */
-  _throwFt(h) {
-    const sh = this._ctrlShape(h);
-    return sh ? Math.max(...sh.points.map((q) => q.dist_ft)) : MAX_THROW_FT;
-  }
   _ctrlShapeLL(h) {
     const sh = this._ctrlShape(h); if (!sh) return null;
-    const hd = typeof h.heading === "number" ? h.heading : 0, dir = h.reverse ? -1 : 1;
+    const hd = typeof h.heading === "number" ? h.heading : 0, dir = this._dirOf(h);
     return sh.points.map((q) => {
       const d = this._dest(h.lat, h.lng, (hd + dir * q.angle_deg + 360) % 360, q.dist_ft);
       return { lat: +d.lat.toFixed(7), lng: +d.lng.toFixed(7) };
@@ -1139,14 +1244,14 @@ class WatershedPanel extends HTMLElement {
   _fitPoint(h) {      // the outline's farthest point carries the rotate handle
     const sh = this._ctrlShape(h); let best = sh.points[0];
     for (const q of sh.points) if (q.dist_ft > best.dist_ft) best = q;
-    const hd = typeof h.heading === "number" ? h.heading : 0, dir = h.reverse ? -1 : 1;
+    const hd = typeof h.heading === "number" ? h.heading : 0, dir = this._dirOf(h);
     return { q: best, ll: this._dest(h.lat, h.lng, (hd + dir * best.angle_deg + 360) % 360, best.dist_ft) };
   }
   _drawFitHandle(h) {
     const L = window.L, f = this._fitPoint(h);
     this._fitHandle = L.marker([f.ll.lat, f.ll.lng], { draggable: true, icon: L.divIcon({ className: "", html: '<div class="rhandle" title="drag to turn">\u21bb</div>', iconSize: [20, 20], iconAnchor: [10, 10] }) }).addTo(this._lRing);
     this._fitHandle.on("drag", (ev) => {
-      const ll = ev.target.getLatLng(), dir = h.reverse ? -1 : 1;
+      const ll = ev.target.getLatLng(), dir = this._dirOf(h);
       h.heading = +((this._bearing(h.lat, h.lng, ll.lat, ll.lng) - dir * f.q.angle_deg + 720) % 360).toFixed(1);
       this._dirty = true; this._fitLive(h, true);
     });
@@ -1201,6 +1306,74 @@ class WatershedPanel extends HTMLElement {
      shape until the zones fill the drawn yard and fit against each other like
      puzzle pieces. Shapes keep their true size; only heading, sweep direction and
      (optionally) head position change. Scored on a ~1 ft grid. ---------- */
+  /* The yard on a fine grid (about 0.5 ft squares), in feet from the home anchor:
+     yard[c] is 0 off the yard, 1 lawn, 2 obstacle. Includes a margin so spray landing
+     outside the yard is counted. rast(P, fn) calls fn(cell) for each square in polygon P. */
+  _yardGrid(heads) {
+    this._anchor = this._homeLatLng();
+    const ft = (pts) => pts.map((p) => this._toFeet(p.lat, p.lng));
+    const yardP = (this._map.boundaries || []).filter((b) => b.points && b.points.length >= 3).map((b) => ft(b.points));
+    const obsP = (this._map.obstacles || []).filter((o) => o.points && o.points.length >= 3).map((o) => ft(o.points));
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const grow = (p) => { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y); };
+    for (const P of yardP) P.forEach(grow);
+    for (const h of heads || []) grow(this._toFeet(h.lat, h.lng));
+    const pad = MAX_THROW_FT + 12; minX -= pad; minY -= pad; maxX += pad; maxY += pad;
+    let g = 0.5; while (((maxX - minX) / g) * ((maxY - minY) / g) > 600000) g += 0.25;   // coarser only for very big yards
+    const W = Math.ceil((maxX - minX) / g), H = Math.ceil((maxY - minY) / g);
+    const yard = new Uint8Array(W * H);
+    const rast = (P, fn) => {
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const p of P) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); }
+      const i0 = Math.max(0, Math.floor((x0 - minX) / g)), i1 = Math.min(W - 1, Math.ceil((x1 - minX) / g));
+      const j0 = Math.max(0, Math.floor((y0 - minY) / g)), j1 = Math.min(H - 1, Math.ceil((y1 - minY) / g));
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (AL.inPolyXY(minX + (i + 0.5) * g, minY + (j + 0.5) * g, P)) fn(j * W + i);
+    };
+    for (const P of yardP) rast(P, (c) => { yard[c] = 1; });
+    for (const P of obsP) rast(P, (c) => { yard[c] = 2; });
+    return { g, W, H, minX, minY, yard, rast, ft };
+  }
+
+  /* ---------- Check coverage: measure the zones as they are now ---------- */
+  _checkCoverage() {
+    if (!this._lmap) return;
+    const say = (t) => { const e = this.shadowRoot.getElementById("hint"); if (e) e.textContent = t; };
+    if (!(this._map.boundaries || []).some((b) => b.points && b.points.length >= 3)) { say("Check coverage measures your yard areas \u2014 outline at least one under Yard areas first."); return; }
+    const list = Object.entries(this._map.zones).filter(([, z]) => z && z.length >= 3).map(([n, z]) => ({ n: +n, z })).sort((a, b) => a.n - b.n).slice(0, 16);
+    if (!list.length) { say("There are no zone shapes on the map to check yet."); return; }
+    const G = this._yardGrid([]), mask = new Uint16Array(G.W * G.H);
+    list.forEach((it, i) => G.rast(G.ft(it.z), (c) => { mask[c] |= 1 << i; }));
+    const bits = (m) => { let k = 0; while (m) { m &= m - 1; k++; } return k; };
+    const a = G.g * G.g, pairs = new Map(), off = new Array(list.length).fill(0);
+    let lawn = 0, wet = 0, dbl = 0, obs = 0;
+    for (let c = 0; c < mask.length; c++) {
+      const m = mask[c], y = G.yard[c], k = m ? bits(m) : 0;
+      if (y === 1) { lawn++; if (k) wet++; if (k > 1) { dbl++; for (let i = 0; i < list.length; i++) if (m & (1 << i)) for (let j = i + 1; j < list.length; j++) if (m & (1 << j)) { const key = i * 32 + j; pairs.set(key, (pairs.get(key) || 0) + 1); } } }
+      else if (k) { if (y === 2) obs++; else for (let i = 0; i < list.length; i++) if (m & (1 << i)) off[i]++; }
+    }
+    // shade it on the map: overlap amber, dry lawn red, spray off the yard violet
+    const cv = document.createElement("canvas"); cv.width = G.W; cv.height = G.H;
+    const cx = cv.getContext("2d"), img = cx.createImageData(G.W, G.H);
+    for (let j = 0; j < G.H; j++) for (let i = 0; i < G.W; i++) {
+      const c = j * G.W + i, m = mask[c], y = G.yard[c], o = ((G.H - 1 - j) * G.W + i) * 4;
+      let col = null;
+      if (y === 1 && !m) col = [230, 80, 80, 150];
+      else if (y === 1 && bits(m) > 1) col = [240, 180, 60, 170];
+      else if (y !== 1 && m) col = [170, 110, 230, 160];
+      if (col) { img.data[o] = col[0]; img.data[o + 1] = col[1]; img.data[o + 2] = col[2]; img.data[o + 3] = col[3]; }
+    }
+    cx.putImageData(img, 0, 0);
+    const sw = this._toLatLng(G.minX, G.minY), ne = this._toLatLng(G.minX + G.W * G.g, G.minY + G.H * G.g);
+    this._clearCoverage();
+    this._covSig = JSON.stringify(this._map.zones);
+    this._covLayer = window.L.imageOverlay(cv.toDataURL(), [[sw.lat, sw.lng], [ne.lat, ne.lng]], { opacity: 0.85, interactive: false, className: "ws-cov" }).addTo(this._lmap);
+    const top = [...pairs.entries()].sort((x, y) => y[1] - x[1]).slice(0, 4).map(([k, v]) => ({ a: list[Math.floor(k / 32)].n, b: list[k % 32].n, v: v * a }));
+    this._afReport = { kind: "coverage", n: list.length, lawn: lawn * a, wet: wet * a, dbl: dbl * a, obs: obs * a,
+      per: list.map((it, i) => ({ zone: it.n, off: off[i] * a, obs: 0 })), top };
+    this._renderAfReport();
+  }
+  _clearCoverage() { if (this._covLayer) { this._covLayer.remove(); this._covLayer = null; } }
+
   _afDriftVal() { return typeof this._afDrift === "number" ? this._afDrift : 2; }
   _autoFit(onlyZone) {
     if (!this._lmap || (this._anim && this._anim.autofit)) return;
@@ -1211,28 +1384,9 @@ class WatershedPanel extends HTMLElement {
     const chosen = onlyZone != null ? withShape.filter((h) => h.zone === onlyZone) : withShape;
     if (!chosen.length) { say("Auto-fit needs numbered heads that have a shape stored on the controller."); return; }
     if (this._measuring) this._measureToggle();
-    this._stopAnim();
-    this._anchor = this._homeLatLng();
-    const ft = (pts) => pts.map((p) => this._toFeet(p.lat, p.lng));
-    const yardP = pieces.map((b) => ft(b.points));
-    const obsP = (this._map.obstacles || []).filter((o) => o.points && o.points.length >= 3).map((o) => ft(o.points));
-    // grid over the yard, plus a margin so spray landing outside it is counted
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const P of yardP) for (const p of P) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y); }
-    for (const h of chosen) { const p = this._toFeet(h.lat, h.lng); minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y); }
-    const pad = MAX_THROW_FT + 12; minX -= pad; minY -= pad; maxX += pad; maxY += pad;
-    let g = 0.5; while (((maxX - minX) / g) * ((maxY - minY) / g) > 600000) g += 0.25;   // ~0.5 ft squares, coarser only for very big yards
-    const W = Math.ceil((maxX - minX) / g), H = Math.ceil((maxY - minY) / g);
-    const yard = new Uint8Array(W * H), cov = new Uint8Array(W * H);    // yard: 0 off the yard, 1 lawn, 2 obstacle
-    const rast = (P, fn) => {
-      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-      for (const p of P) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); }
-      const i0 = Math.max(0, Math.floor((x0 - minX) / g)), i1 = Math.min(W - 1, Math.ceil((x1 - minX) / g));
-      const j0 = Math.max(0, Math.floor((y0 - minY) / g)), j1 = Math.min(H - 1, Math.ceil((y1 - minY) / g));
-      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (AL.inPolyXY(minX + (i + 0.5) * g, minY + (j + 0.5) * g, P)) fn(j * W + i);
-    };
-    for (const P of yardP) rast(P, (c) => { yard[c] = 1; });
-    for (const P of obsP) rast(P, (c) => { yard[c] = 2; });
+    this._stopAnim(); this._clearCoverage();
+    const { g, W, H, minX, minY, yard, rast, ft } = this._yardGrid(chosen);
+    const cov = new Uint8Array(W * H);
     // zones that aren't being fitted stay where they are and count as watered ground
     const zones = new Set(chosen.map((h) => h.zone));
     for (const [zn, z] of Object.entries(this._map.zones)) if (!zones.has(+zn) && z && z.length >= 3) rast(ft(z), (c) => { cov[c]++; });
@@ -1240,7 +1394,7 @@ class WatershedPanel extends HTMLElement {
       const tab = AL.polarTable(this._ctrlShape(h).points), p = this._toFeet(h.lat, h.lng);
       let maxR = 0, area = 0; for (const r of tab) { maxR = Math.max(maxR, r); area += r * r; }
       return { h, tab, maxR, area: area * Math.PI / 360, x0: p.x, y0: p.y, x: p.x, y: p.y,
-               hd: typeof h.heading === "number" ? h.heading : 0, dir: h.reverse ? -1 : 1, placed: false, cells: [] };
+               hd: typeof h.heading === "number" ? h.heading : 0, dir: this._dirOf(h), placed: false, cells: [] };
     });
     const S = { g, W, H, minX, minY, yard, cov, movers, zones, ids: new Set(chosen.map((h) => h.id)),
                 drift: this._afDriftVal(), lam: 4 / (g * g), pass: 1, cur: null, prev: null,
@@ -1370,7 +1524,7 @@ class WatershedPanel extends HTMLElement {
     for (const m of S.movers) {
       const h = m.h, d = Math.hypot(m.x - m.x0, m.y - m.y0);
       if (d > 0.05) { const ll = this._toLatLng(m.x, m.y); h.lat = ll.lat; h.lng = ll.lng; moved = Math.max(moved, d); }
-      h.heading = +(((m.hd % 360) + 360) % 360).toFixed(1); h.reverse = m.dir < 0; h.calibrated = true;
+      h.heading = +(((m.hd % 360) + 360) % 360).toFixed(1); h.reverse = m.dir * this._sysDir() < 0; h.calibrated = true;
       this._map.zones[h.zone] = this._ctrlShapeLL(h);
     }
     const { yard, cov, g } = S, a = g * g; let lawn = 0, wet = 0, dbl = 0;
@@ -1387,6 +1541,19 @@ class WatershedPanel extends HTMLElement {
     const offTot = r.per.reduce((s, o) => s + o.off, 0), obsTot = r.per.reduce((s, o) => s + o.obs, 0);
     const worst = r.per.filter((o) => o.off >= 10).sort((x, y) => y.off - x.off).slice(0, 3);
     el.className = "afrep";
+    if (r.kind === "coverage") {
+      const dot = (c) => `<i class="sw" style="background:${c}"></i>`;
+      const obsT = r.obs || 0;
+      el.innerHTML = `<div class="st"><span><b>Coverage of your zones as drawn</b></span>
+        <span>Lawn watered <b>${pct}%</b> <span class="m">(${sq(r.wet)} of ${sq(r.lawn)})</span></span>
+        <span>${dot("#e65050")}Dry lawn <b>${sq(r.lawn - r.wet)}</b></span>
+        <span class="${r.dbl >= 50 ? "bad" : ""}">${dot("#f0b43c")}Overlap <b>${sq(r.dbl)}</b>${r.top.length ? ` <span class="m">(${r.top.map((t) => `zones ${t.a} & ${t.b}: ${Math.round(t.v)}`).join(", ")})</span>` : ""}</span>
+        <span class="${offTot >= 25 ? "bad" : ""}">${dot("#aa6ee6")}Off the yard <b>${sq(offTot + obsT)}</b>${worst.length ? ` <span class="m">(${worst.map((o) => "zone " + o.zone + ": " + Math.round(o.off)).join(", ")}${obsT >= 10 ? ", on obstacles: " + Math.round(obsT) : ""})</span>` : ""}</span>
+        ${r.stale ? `<span class="bad">Zones have changed since \u2014 check again.</span>` : ""}
+        </div><div class="act"><button class="b" id="afclose" title="Hide" aria-label="Hide">\u00d7</button></div>`;
+      el.querySelector("#afclose").addEventListener("click", () => { this._afReport = null; this._clearCoverage(); this._renderAfReport(); });
+      return;
+    }
     el.innerHTML = `<div class="st"><span><b>Auto-fit placed ${r.n} zone${r.n > 1 ? "s" : ""}</b></span>
       <span>Lawn watered <b>${pct}%</b> <span class="m">(${sq(r.wet)} of ${sq(r.lawn)})</span></span>
       <span>Gaps <b>${sq(r.lawn - r.wet)}</b></span>
@@ -1420,11 +1587,7 @@ class WatershedPanel extends HTMLElement {
     const obs = (this._map.obstacles || []).filter((o) => o.points && o.points.length >= 3);
     const pieces = (this._map.boundaries || []).filter((b) => b.points && b.points.length >= 3);
     const ft = (pts) => pts.map((p) => this._toFeet(p.lat, p.lng));
-    const all = this._map.heads.map((h) => {
-      const sh = this._ctrlShape(h), oriented = sh && typeof h.heading === "number";
-      return { id: h.id, zone: h.zone, src: h, ...this._toFeet(h.lat, h.lng), maxR: this._throwFt(h),
-               polar: oriented ? AL.polarTable(sh.points) : null, hd: h.heading || 0, dir: h.reverse ? -1 : 1 };
-    });
+    const all = this._map.heads.map((h) => ({ id: h.id, zone: h.zone, src: h, ...this._toFeet(h.lat, h.lng) }));
     const obstacles = obs.map((o) => ft(o.points));
     const notes = [], zones = {};
     for (const h of all) {
@@ -1494,6 +1657,7 @@ class WatershedPanel extends HTMLElement {
         ${sh && sh.zone != null && this._ctrlShape(sh) ? `<button id="autofit1" title="Fit only this zone, against the others as they are">Auto-fit zone ${sh.zone}</button>` : ""}
         <select id="afdrift" title="How far Auto-fit may move each head from where you placed it">${[[0, "Heads stay put"], [2, "Heads may move 2 ft"], [5, "Heads may move 5 ft"], [10, "Heads may move 10 ft"]]
           .map(([v, l]) => `<option value="${v}" ${v === this._afDriftVal() ? "selected" : ""}>${l}</option>`).join("")}</select>`}
+        <button id="covchk" ${Object.values(this._map.zones).some((z) => z && z.length >= 3) ? "" : "disabled"} title="measure gaps, overlap and spray off the yard for the zones as drawn">Check coverage</button>
         <button id="loadall" ${assigned.some((h) => this._ctrlShape(h)) ? "" : "disabled"} title="place every numbered head's stored controller outline on the map, as oriented now">Load controller shapes</button>
         <button id="auto" ${assigned.length ? "" : "disabled"} title="draw each zone as the area its head reaches before a neighbour's, the yard edge or an obstacle">Auto-layout</button>
         <select id="profsel" title="load a saved set of zone shapes"><option value="">Profile: ${this._esc(this._activeName())}</option>${(this._map.profiles || []).map((p) => `<option value="${p.id}">Load: ${this._esc(p.name)}</option>`).join("")}</select>`;
@@ -1516,6 +1680,7 @@ class WatershedPanel extends HTMLElement {
     on("zonesel", (el) => { const n = parseInt(el.value, 10); if (isNaN(n)) return; this._selectHead(this._map.heads.find((h) => h.zone === n)); this._renderMapToolbar(); this._redraw(); });
     on("auto", () => this._autoLayout());
     on("autofit", () => this._autoFit());
+    on("covchk", () => this._checkCoverage());
     on("autofit1", () => { const h = this._selHeadObj(); if (h) this._autoFit(h.zone); });
     on("afstop", () => this._stopAnim());
     on("afdrift", (el) => { this._afDrift = parseFloat(el.value); });
@@ -1534,7 +1699,7 @@ class WatershedPanel extends HTMLElement {
       head: "Click the map to drop a head. It starts unnumbered (?) — pick its zone in the Zone menu.",
       headsel: "Click a head to select it; drag to move; double-click to delete.",
       orient: sh ? (this._ctrlShape(sh) ? "Drag the orange handle until the dotted outline (the controller's stored shape) lines up with the yard. Flip Sweep if it comes out mirrored, then Use controller shape." : "Drag the orange handle to where this head's stream points at startup.") : "Click a head to orient it.",
-      zone: this._isFitting() ? `Fitting ${z}: drag the head to move its outline and the \u21bb handle to turn it until it matches the lawn (flip Sweep if it's mirrored). This sets where the head is and which way it faces. Edit points switches to point-by-point editing.` : z ? `Editing ${z}: click the map to add a point, drag to move, double-click to delete. Dashed ring = this head's ${(sh ? this._throwFt(sh) : MAX_THROW_FT).toFixed(0)} ft throw. Points ${(this._map.zones[this._selZone] || []).length} / ${MAX_POINTS}.` : "Pick a zone (or click one on the map) to edit its shape.",
+      zone: this._isFitting() ? `Fitting ${z}: drag the head to move its outline and the \u21bb handle to turn it until it matches the lawn (flip Sweep if it's mirrored). This sets where the head is and which way it faces. Edit points switches to point-by-point editing.` : z ? `Editing ${z}: click the map to add a point, drag to move, double-click to delete. Dashed ring = ${MAX_THROW_FT} ft, the heads' maximum throw. Points ${(this._map.zones[this._selZone] || []).length} / ${MAX_POINTS}.` : "Pick a zone (or click one on the map) to edit its shape.",
     };
     let t = map[this._mode] || "";
     if (sh && sh.zone == null && this._sub === "heads" && this._headTool !== "place") t = "This head has no zone number — pick one in the Zone menu. " + t;

@@ -40,6 +40,7 @@ def _snapshot(coordinator) -> dict:
         "zone_shapes": {str(n): asdict(p) for n, p in data.zone_shapes.items()},
         "idle": data.device_status.idle,
         "running": data.dashboard.is_running,
+        "run_log": coordinator.run_log.summary() if getattr(coordinator, "run_log", None) else {"zones": {}, "active": {}},
     }
 
 
