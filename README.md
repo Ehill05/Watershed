@@ -6,8 +6,9 @@ API — no cloud account required for anything here.
 
 > **Not affiliated with Irrigreen, Inc.** Watershed is an independent, community-built project for owners of Irrigreen controllers. "Irrigreen" is used only to describe compatibility. Use it with your own equipment and account.
 
-> **Status: v0.2 — read-only.** Live visibility (zones, schedules, run state,
-> diagnostics) plus a sidebar panel with an interactive map/editor canvas.
+> **Status: v0.3 — read-only + offline map editor.** Live visibility (zones,
+> schedules, run state, diagnostics), plus a map editor where you place heads,
+> draw the yard boundary, and edit zone polygons — saved in Home Assistant.
 > Control — starting/stopping zones, timed runs, the coverage scheduler, profile
 > swapping — is the next phase and is validated on live hardware before it ships.
 > There is **no command/write code in this release** by design.
@@ -28,9 +29,11 @@ A **Watershed** entry appears in the sidebar.
 **Sidebar panel** (dependency-free web component — no build step):
 - **Dashboard** — live stat tiles and per-zone cards with per-schedule revolution bars.
 - **Schedule** — the controller's schedules.
-- **Map & editor** — an interactive SVG canvas with draggable zone vertices and a
-  live angle/distance readout from the head. (Demo geometry today; wired to real
-  zone shapes next.)
+- **Map & editor** — place sprinkler heads at their real yard positions (in feet),
+  draw the yard boundary, and edit each zone's polygon with draggable vertices, a
+  live angle/distance readout from the head, and the 50-point / 36-ft limits.
+  Pan/zoom, optional background image, saved in HA. (Wiring to the controller's
+  stored shapes comes next.)
 - **Profiles** — placeholder for swappable zone-shape sets.
 
 **Entities** (for automations; one device per controller):

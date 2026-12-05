@@ -14,7 +14,14 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
-from .const import DOMAIN, WS_GET_DATA
+from .const import DOMAIN, WS_GET_DATA, WS_GET_MAP, WS_SAVE_MAP
+from .storage import async_load_map, async_save_map
+
+
+def _first_coordinator(hass: HomeAssistant):
+    entries = [e for e in hass.config_entries.async_entries(DOMAIN)
+               if getattr(e, "runtime_data", None) is not None]
+    return entries[0].runtime_data if entries else None
 
 
 def _snapshot(coordinator) -> dict:
@@ -36,17 +43,39 @@ def _snapshot(coordinator) -> dict:
 @websocket_api.websocket_command({vol.Required("type"): WS_GET_DATA})
 @websocket_api.async_response
 async def _ws_get_data(hass: HomeAssistant, connection, msg) -> None:
-    entries = [e for e in hass.config_entries.async_entries(DOMAIN)
-               if getattr(e, "runtime_data", None) is not None]
-    if not entries:
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
         connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
         return
-    coordinator = entries[0].runtime_data
     if coordinator.data is None:
         connection.send_error(msg["id"], "not_ready", "No data from the controller yet.")
         return
     connection.send_result(msg["id"], _snapshot(coordinator))
 
 
+@websocket_api.websocket_command({vol.Required("type"): WS_GET_MAP})
+@websocket_api.async_response
+async def _ws_get_map(hass: HomeAssistant, connection, msg) -> None:
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    layout = await async_load_map(hass, coordinator.controller_id)
+    connection.send_result(msg["id"], layout)
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_SAVE_MAP, vol.Required("map"): dict})
+@websocket_api.async_response
+async def _ws_save_map(hass: HomeAssistant, connection, msg) -> None:
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    await async_save_map(hass, coordinator.controller_id, msg["map"])
+    connection.send_result(msg["id"], {"saved": True})
+
+
 def async_register_ws(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _ws_get_data)
+    websocket_api.async_register_command(hass, _ws_get_map)
+    websocket_api.async_register_command(hass, _ws_save_map)

@@ -16,3 +16,5 @@ PANEL_ICON = "mdi:sprinkler-variant"
 
 # WebSocket API
 WS_GET_DATA = "watershed/get_data"
+WS_GET_MAP = "watershed/get_map"
+WS_SAVE_MAP = "watershed/save_map"
