@@ -381,19 +381,35 @@ class WatershedPanel extends HTMLElement {
   _redrawBoundaryPoly() { this._redraw(); }
   _redrawZonePoly() { this._redraw(); }
 
+  _inPoly(lat, lng, pts) {
+    let c = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      if (((pts[i].lat > lat) !== (pts[j].lat > lat)) &&
+          (lng < (pts[j].lng - pts[i].lng) * (lat - pts[i].lat) / (pts[j].lat - pts[i].lat) + pts[i].lng)) c = !c;
+    }
+    return c;
+  }
   _autoLayout() {
     if (!this._map.heads.length) return;
     if (Object.keys(this._map.zones).length && !confirm("Replace existing zone shapes with auto-generated ones?")) return;
     this._anchor = this._homeLatLng();
+    const obs = (this._map.obstacles || []).filter((o) => o.points && o.points.length >= 3);
+    const inside = this._map.heads.filter((h) => obs.some((o) => this._inPoly(h.lat, h.lng, o.points)));
     const heads = this._map.heads.map((h) => ({ zone: h.zone, ...this._toFeet(h.lat, h.lng) }));
     const boundary = this._map.boundary.map((p) => this._toFeet(p.lat, p.lng));
-    const obstacles = (this._map.obstacles || []).map((ob) => (ob.points || []).map((p) => this._toFeet(p.lat, p.lng)));
+    const obstacles = obs.map((ob) => ob.points.map((p) => this._toFeet(p.lat, p.lng)));
+    const skip = new Set(inside.map((h) => h.zone));
     const zones = {};
     for (const h of heads) {
+      if (skip.has(h.zone)) { zones[h.zone] = []; continue; }  // head sits inside an obstacle: no zone
       const poly = AL.zoneFor(h, heads, boundary.length >= 3 ? boundary : null, obstacles);
       zones[h.zone] = poly.map((p) => this._toLatLng(p.x, p.y));
     }
     this._map.zones = zones; this._dirty = true; this._redraw();
+    if (inside.length) {
+      const h = this.shadowRoot.getElementById("hint");
+      if (h) h.textContent = `Heads inside an obstacle were left without a zone (move them out of the no-spray area): zone ${inside.map((x) => x.zone).join(", ")}.`;
+    }
   }
 
   _renderMapToolbar() {
