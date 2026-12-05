@@ -6,7 +6,7 @@ API — no cloud account required for anything here.
 
 > **Not affiliated with Irrigreen, Inc.** Watershed is an independent, community-built project for owners of Irrigreen controllers. "Irrigreen" is used only to describe compatibility. Use it with your own equipment and account.
 
-> **Status: v0.15 — yard-map home screen, zone pages and settings; reads your real zone shapes from the controller; geo map editor with multi-area yards, assign-after-placement heads, auto-layout, auto-fit of the controller's real head shapes, obstacles, orientation, and swappable profiles.** Live visibility
+> **Status: v0.15.1 — yard-map home screen, zone pages and settings; reads your real zone shapes from the controller; geo map editor with multi-area yards, assign-after-placement heads, auto-layout, auto-fit of the controller's real head shapes, obstacles, orientation, and swappable profiles.** Live visibility
 > (zones, schedules, run state, diagnostics), plus a real map (Leaflet) centered on
 > your HA home: place heads, draw one or more yard areas, edit zone polygons, and
 > auto-generate coverage zones. Saved in Home Assistant.

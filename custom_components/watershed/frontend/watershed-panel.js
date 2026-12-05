@@ -171,9 +171,9 @@ class WatershedPanel extends HTMLElement {
   }
   set hass(h) {
     this._hass = h;
-    if (!this._built) { this._built = true; this._build(); this._refresh(); this._loadMap(); this._timer = setInterval(() => this._refresh(), 10000); }
+    if (!this._built) { this._built = true; this._keyFn = (e) => this._onKey(e); window.addEventListener("keydown", this._keyFn); this._build(); this._refresh(); this._loadMap(); this._timer = setInterval(() => this._refresh(), 10000); }
   }
-  disconnectedCallback() { this._tickLive(false); if (this._timer) clearInterval(this._timer); if (this._lmap) { this._lmap.remove(); this._lmap = null; } }
+  disconnectedCallback() { if (this._keyFn) { window.removeEventListener("keydown", this._keyFn); this._keyFn = null; this._built = false; } this._tickLive(false); if (this._timer) clearInterval(this._timer); if (this._lmap) { this._lmap.remove(); this._lmap = null; } }
 
   async _refresh() {
     if (!this._hass) return;
@@ -1181,13 +1181,7 @@ class WatershedPanel extends HTMLElement {
       if (moveable) {
         mk.on("drag", (ev) => { const ll = ev.target.getLatLng(); h.lat = +ll.lat.toFixed(7); h.lng = +ll.lng.toFixed(7); this._dirty = true; });
         mk.on("dragend", () => this._redraw());
-        mk.on("dblclick", (ev) => {
-          L.DomEvent.stop(ev); if (!confirm(`Delete ${h.zone != null ? "the head for zone " + h.zone : "this unnumbered head"}?${h.zone != null ? " Its zone shape is removed too." : ""}`)) return;
-          this._map.heads = this._map.heads.filter((x) => x.id !== h.id);
-          if (h.zone != null) delete this._map.zones[h.zone];
-          if (this._selHead === h.id) this._selectHead(null);
-          this._dirty = true; this._redraw(); this._renderMapToolbar();
-        });
+        mk.on("dblclick", (ev) => { L.DomEvent.stop(ev); this._deleteHead(h); });
       }
       if (fitHead) {
         mk.on("drag", (ev) => { const ll = ev.target.getLatLng(); h.lat = +ll.lat.toFixed(7); h.lng = +ll.lng.toFixed(7); this._dirty = true; this._fitLive(h); });
@@ -1283,6 +1277,25 @@ class WatershedPanel extends HTMLElement {
     if (!cl) return;
     if (this._map.zones[h.zone] && this._map.zones[h.zone].length > 2 && !confirm(`Replace Zone ${h.zone}'s drawn shape with the controller's stored shape?`)) return;
     this._map.zones[h.zone] = cl; this._dirty = true; this._sub = "zones"; this._applyMode(); this._renderMapToolbar(); this._redraw();
+  }
+
+  /* Remove a head. An unnumbered head (often a stray click) goes straight away; a
+     numbered one asks first, since its zone shape goes with it. */
+  _deleteHead(h) {
+    if (!h) return;
+    if (h.zone != null && !confirm(`Delete the head for zone ${h.zone}? Its zone shape on the map is removed too.`)) return;
+    this._map.heads = this._map.heads.filter((x) => x.id !== h.id);
+    if (h.zone != null) delete this._map.zones[h.zone];
+    if (this._selHead === h.id) this._selectHead(null);
+    this._dirty = true; this._redraw(); this._renderMapToolbar();
+    const e = this.shadowRoot.getElementById("hint"); if (e) e.textContent = h.zone != null ? `Deleted the head for zone ${h.zone}.` : "Deleted the unnumbered head.";
+  }
+  _onKey(ev) {           // Delete / Backspace removes the selected head while editing heads
+    if (ev.key !== "Delete" && ev.key !== "Backspace") return;
+    const t = (ev.composedPath && ev.composedPath()[0]) || ev.target;
+    if (t && /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName || "")) return;
+    if (this._tab !== "editor" || this._sub !== "heads" || this._anim || !this._selHeadObj()) return;
+    ev.preventDefault(); this._deleteHead(this._selHeadObj());
   }
 
   /* Assign (or swap) a zone number for the selected head. Zone shapes follow their heads. */
@@ -1643,6 +1656,7 @@ class WatershedPanel extends HTMLElement {
       const ht = (k, l) => `<button data-ht="${k}" class="${this._headTool === k ? "on" : ""}">${l}</button>`;
       row2 = `<span class="seg">${ht("place", "Place")}${ht("move", "Select / move")}${ht("orient", "Orient")}</span>
         <span class="lbl">Zone</span><select id="assign" ${sh ? "" : "disabled"}>${aopts}</select>
+        <button id="delhead" ${sh ? "" : "disabled"} title="remove the selected head (or press Delete)">Delete head</button>
         ${this._headTool === "orient" ? `<button id="flipdir" ${this._ctrlShape(sh) ? "" : "disabled"}>${sh && sh.reverse ? "Sweep: reversed" : "Sweep: normal"}</button>
         <button id="ctrlshape" ${this._ctrlShape(sh) ? "" : "disabled"}>Use controller shape</button>` : ""}`;
     } else if (this._sub === "zones") {
@@ -1677,6 +1691,7 @@ class WatershedPanel extends HTMLElement {
     on("assign", (el) => { if (el.value === "") return; this._assignZone(el.value === "none" ? null : parseInt(el.value, 10)); });
     on("flipdir", () => { const h = this._selHeadObj(); if (!h) return; h.reverse = !h.reverse; this._dirty = true; if (this._isFitting()) this._fitCommit(h); else { this._renderMapToolbar(); this._redraw(); } });
     on("ctrlshape", () => this._useCtrlShape());
+    on("delhead", () => this._deleteHead(this._selHeadObj()));
     on("zonesel", (el) => { const n = parseInt(el.value, 10); if (isNaN(n)) return; this._selectHead(this._map.heads.find((h) => h.zone === n)); this._renderMapToolbar(); this._redraw(); });
     on("auto", () => this._autoLayout());
     on("autofit", () => this._autoFit());
@@ -1696,8 +1711,8 @@ class WatershedPanel extends HTMLElement {
     const map = {
       boundary: this._curBound != null ? "Click the map to add points to this yard area, then Finish area. Separate pieces of yard are separate areas." : "Drag a point to move it; double-click a point to delete it. + New yard area starts another piece.",
       obstacle: this._curObs != null ? `Click the map to outline the ${this._obsType || "house"}, then Finish obstacle. Auto-layout keeps spray off these.` : "Drag a point to move it; double-click to delete. + New obstacle outlines a house, bed or patio.",
-      head: "Click the map to drop a head. It starts unnumbered (?) — pick its zone in the Zone menu.",
-      headsel: "Click a head to select it; drag to move; double-click to delete.",
+      head: "Click the map to drop a head. It starts unnumbered (?) — pick its zone in the Zone menu. Place stays on until you pick another tool; a stray head can be removed with Delete head.",
+      headsel: "Click a head to select it, then drag to move it. Delete head (or the Delete key) removes it.",
       orient: sh ? (this._ctrlShape(sh) ? "Drag the orange handle until the dotted outline (the controller's stored shape) lines up with the yard. Flip Sweep if it comes out mirrored, then Use controller shape." : "Drag the orange handle to where this head's stream points at startup.") : "Click a head to orient it.",
       zone: this._isFitting() ? `Fitting ${z}: drag the head to move its outline and the \u21bb handle to turn it until it matches the lawn (flip Sweep if it's mirrored). This sets where the head is and which way it faces. Edit points switches to point-by-point editing.` : z ? `Editing ${z}: click the map to add a point, drag to move, double-click to delete. Dashed ring = ${MAX_THROW_FT} ft, the heads' maximum throw. Points ${(this._map.zones[this._selZone] || []).length} / ${MAX_POINTS}.` : "Pick a zone (or click one on the map) to edit its shape.",
     };

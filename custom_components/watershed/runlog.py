@@ -29,6 +29,8 @@ KEEP_PER_ZONE = 20          # newest runs kept per zone
 MIN_RUN = 20                # seconds; shorter blips aren't runs
 STALE = timedelta(minutes=3)  # no poll for this long: Home Assistant was down, so we don't know the end
 TYPICAL_OF = 5              # typical duration = median of this many recent runs
+AFTER_UPDATE = timedelta(minutes=20)  # runs starting this soon after a firmware change are the
+                                      # controller's own checks, not watering - left out
 
 
 def _label(value: Any) -> str | None:
@@ -63,14 +65,26 @@ class RunHistory:
         data = data if isinstance(data, dict) else {}
         self.zones: dict[str, list[dict]] = {k: list(v) for k, v in (data.get("zones") or {}).items() if isinstance(v, list)}
         self.active: dict[str, dict] = {k: dict(v) for k, v in (data.get("active") or {}).items() if isinstance(v, dict)}
+        self.fw: str | None = data.get("fw")            # controller firmware last seen
+        self.fw_at: str | None = data.get("fw_at")      # when it last changed
 
     def as_dict(self) -> dict:
-        return {"zones": self.zones, "active": self.active}
+        return {"zones": self.zones, "active": self.active, "fw": self.fw, "fw_at": self.fw_at}
 
-    def observe(self, running: set[int], schedule: str | None, now: datetime) -> bool:
+    def observe(self, running: set[int], schedule: str | None, now: datetime, firmware: str | None = None) -> bool:
         """Update from one poll. Returns True when something worth saving changed."""
         changed = False
         iso = now.isoformat()
+        if firmware:
+            if self.fw and firmware != self.fw:          # an update: anything running now is a check
+                self.fw_at = iso
+                for cur in self.active.values():
+                    cur["maint"] = True
+                changed = True
+            if firmware != self.fw:
+                self.fw = firmware
+                changed = True
+        recent_update = bool(self.fw_at) and now - datetime.fromisoformat(self.fw_at) < AFTER_UPDATE
         for n in running:
             key = str(n)
             cur = self.active.get(key)
@@ -79,6 +93,8 @@ class RunHistory:
                 cur = None
             if cur is None:
                 self.active[key] = {"start": iso, "seen": iso, "sched": schedule}
+                if recent_update:
+                    self.active[key]["maint"] = True
                 changed = True
             else:
                 cur["seen"] = iso
@@ -94,7 +110,7 @@ class RunHistory:
         end = seen if now - seen > STALE else seen + (now - seen) / 2
         secs = int((end - start).total_seconds())
         self.active.pop(key, None)
-        if secs >= MIN_RUN:
+        if secs >= MIN_RUN and not cur.get("maint"):
             runs = self.zones.setdefault(key, [])
             runs.append({"start": cur["start"], "secs": secs, "sched": cur.get("sched")})
             del runs[:-KEEP_PER_ZONE]
@@ -138,7 +154,8 @@ class RunLog:
             return                                   # an outage isn't the zone stopping
         running = running_zone_numbers(data.dashboard.running_zones, data.zones)
         scheds = data.dashboard.running_schedules or []
-        if self.history.observe(running, _label(scheds[0]) if scheds else None, dt_util.utcnow()) and self._store:
+        fw = data.system_info.controller.version or None
+        if self.history.observe(running, _label(scheds[0]) if scheds else None, dt_util.utcnow(), fw) and self._store:
             self._store.async_delay_save(self.history.as_dict, 5)
 
     def summary(self) -> dict:
