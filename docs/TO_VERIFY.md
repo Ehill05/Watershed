@@ -71,3 +71,57 @@ behaviour that depends on them is trusted. Each entry says how to check it.
   dashboard for a revolution or time-remaining field; if one exists, use it instead.
 - Check which form `running_zones` / `running_schedules` take while running (the
   run log accepts plain numbers or objects with a `zone` field).
+
+## Local control channel (found Dec 2026, from the Android app + direct probing)
+
+The Android app (libGDX + AWS IoT; decompiled with jadx) sends every command as a
+`MqttPayload(method, path, body)` published to the AWS IoT topic `controller/<id>`
+and reads the reply on a response topic. There is no local-HTTP path in the app.
+But the command is just a REST request in an envelope, and the controller's local
+HTTP server on port 80 accepts the same requests directly on the LAN, unauthenticated.
+This is the in-bounds local control path (own device, own network, no auth to bypass).
+
+Confirmed command map (method + path), from the app's controller client:
+- Reads (GET): `/device_status`, `/system/dashboard`, `/system/info`, `/system_pref`,
+  `/system/zones_dashboard`, `/job/status`, `/directory`.
+- System writes (POST): `/system/action` (body `{"action":"..."}`; only known values
+  are `clear_credentials` and `roll_offline`, both destructive -- NOT watering),
+  `/system/set`, `/system_pref`, `/system/setup/<n>`.
+- Jobs (POST): `/job/{blowout,calibrate,simple_calibrate,diagnostic,scan_identify}/start`
+  and `.../signal`; `/job/exit` stops the running job; `/job/status` reads it.
+  Running a single head is the calibrate job. Watering proper is schedule-based
+  (second client: `/system/schedules`, `/system/schedule/`, `/valve/`, `/move`, `/shape`).
+
+Probe results against the live controller (water off):
+- Empty-body `POST {}` to `/system_pref`, `/system/set`, `/system/action` all returned
+  **204** and changed nothing (dashboard intact) -- the server accepts POST and treats
+  an empty body as a no-op.
+- Posting the full `GET /system_pref` body back verbatim returned **400** -- the POST
+  write schema differs from the GET read view (the app's `/system_pref` write takes a
+  `Df.l` object or a list, not the whole prefs object). So writes are validated, not
+  blind-accepted (reassuring for brick risk), and a real write needs the correct body.
+- NOT yet proven: that a well-formed local write actually takes effect. Next step is to
+  extract the exact write body from the decompile (start with a per-zone water-adjust or
+  a single `/system/set` field) and do a change-then-restore round-trip, read back to
+  confirm. Then wire start/stop + per-zone control into Watershed.
+
+Live-run telemetry for the progress feature:
+- `/device_status` has a `workers` array (4 entries), each `{cmd, cmdData, desc}`, all
+  `"none"` when idle. These populate while running -- this is the real run state to read
+  in spring instead of estimating (and 4 workers suggests several heads can run at once).
+- `/device_status` also has `masterValves` (active/current/peakCurrent) and `sensors`
+  (active/pulses).
+
+Sensor mapping (still to resolve, see the rain-sensor entry above):
+- `system_pref.sensors` is an array; index 1 (the 2nd) reads `{"type":"rain"}`, matching
+  "input 2 is rain" in settings. But `/device_status.sensors` shows the **4th** entry
+  `active:true`. Config says input 2, live flag says input 4 -- reconcile on a real trip.
+
+Controller facts from `/system/info` (useful, non-sensitive):
+- `setups: 2`, `per_setup: 8` sprinklers / 6 valves -> up to 16 digital zones across 2
+  setups; `schedules: 4` max; sprinkler `points: 50` / `revolutions: 50` (matches
+  Watershed's 50-point cap); valve `runtime: 240` min max; 2 ultrasonic flow meters.
+- `debug_lock: 0` -- the chip's debug interface is NOT locked (a flash dump would be
+  possible if ever needed; not needed now that local HTTP control works).
+- `battery: "0.0"` -- the RTC backup cells (BT1, 2x AAA) read zero; may be depleted.
+  Check if the controller ever loses time across a power blip.
