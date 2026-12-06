@@ -1,8 +1,8 @@
 # Watershed for Home Assistant
 
 A **local-first** Home Assistant integration for the Irrigreen Smart Controller 2,
-with a full sidebar panel. It talks to the controller directly over its LAN HTTP
-API — no cloud account required for anything here.
+with a full sidebar panel. The long term goal is to control directly over its LAN HTTP
+API — no cloud account required for anything here if possible.  Right now, this is READ ONLY; I have not been able to determine actual control commands.
 
 > **Not affiliated with Irrigreen, Inc.** Watershed is an independent, community-built project for owners of Irrigreen controllers. "Irrigreen" is used only to describe compatibility. Use it with your own equipment and account.
 
