@@ -6,7 +6,7 @@ API — no cloud account required for anything here if possible.  Local traffic 
 
 > **Not affiliated with Irrigreen, Inc.** Watershed is an independent, community-built project for owners of Irrigreen controllers. "Irrigreen" is used only to describe compatibility. Use it with your own equipment and account.
 
-> THIS CONTROLS PHYSICAL DEVICES IN YOUR HOME, PLEASE PROCEED WITH CAUTION.  FULL TESTING ON REALY SYSTEMS HAS NOT BEEN COMPLETED; THIS IS BEING DEVELOPED WITH CLAUDE.
+> THIS CONTROLS PHYSICAL DEVICES IN YOUR HOME, PLEASE PROCEED WITH CAUTION.  FULL TESTING ON REAL SYSTEMS HAS NOT BEEN COMPLETED; THIS IS BEING DEVELOPED WITH CLAUDE.
 
 ## Install via HACS (custom repository)
 
