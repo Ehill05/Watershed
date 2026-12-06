@@ -2,17 +2,11 @@
 
 A **local-first** Home Assistant integration for the Irrigreen Smart Controller 2,
 with a full sidebar panel. The long term goal is to control directly over its LAN HTTP
-API — no cloud account required for anything here if possible.  Right now, this is READ ONLY; I have not been able to determine actual control commands.
+API — no cloud account required for anything here if possible.  Local traffic control commands have been established, but not fully tested.
 
 > **Not affiliated with Irrigreen, Inc.** Watershed is an independent, community-built project for owners of Irrigreen controllers. "Irrigreen" is used only to describe compatibility. Use it with your own equipment and account.
 
-> **Status: v0.16.0 — yard-map home screen, zone pages and settings; reads your real zone shapes from the controller; geo map editor with multi-area yards, assign-after-placement heads, auto-layout, auto-fit of the controller's real head shapes, obstacles, orientation, and swappable profiles; a maximum-throw setting (water pressure or a measured distance) that drives layout, the ring, and the shape checks.** Live visibility
-> (zones, schedules, run state, diagnostics), plus a real map (Leaflet) centered on
-> your HA home: place heads, draw one or more yard areas, edit zone polygons, and
-> auto-generate coverage zones. Saved in Home Assistant.
-> Control — starting/stopping zones, timed runs, the coverage scheduler, profile
-> swapping — is the next phase and is validated on live hardware before it ships.
-> There is **no command/write code in this release** by design.
+> THIS CONTROLS PHYSICAL DEVICES IN YOUR HOME, PLEASE PROCEED WITH CAUTION.  FULL TESTING ON REALY SYSTEMS HAS NOT BEEN COMPLETED; THIS IS BEING DEVELOPED WITH CLAUDE.
 
 ## Install via HACS (custom repository)
 
@@ -128,7 +122,6 @@ WebSocket command (`watershed/get_data`).
 
 ## Roadmap
 
-- **Now:** read-only visibility + panel (this release).
 - **Next:** load real zone geometry into the editor; build out Schedule/Profiles
   and the coverage-goal UI.
 - **Spring (validated on live hardware):** command services — timed runs (stop at a
