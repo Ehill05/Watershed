@@ -4,6 +4,15 @@ DOMAIN = "watershed"
 
 CONF_HOST = "host"
 
+# --- control gating (options) ---------------------------------------------
+# Watering control ships inert. It only reaches the controller when the user
+# turns it on in the integration's options, and even then defaults to dry-run
+# (commands are built and logged, not sent) until they clear that too.
+CONF_ENABLE_CONTROL = "enable_control"
+CONF_CONTROL_DRY_RUN = "control_dry_run"
+DEFAULT_ENABLE_CONTROL = False
+DEFAULT_CONTROL_DRY_RUN = True
+
 # Local polling is cheap; 30 s keeps live state fresh without hammering the controller.
 DEFAULT_SCAN_INTERVAL = 30
 
@@ -20,3 +29,6 @@ WS_GET_MAP = "watershed/get_map"
 WS_BACKUP_SUMMARY = "watershed/backup_summary"
 WS_BACKUP_DOWNLOAD = "watershed/backup_download"
 WS_SAVE_MAP = "watershed/save_map"
+WS_CONTROL_STATUS = "watershed/control_status"
+WS_RUN_ZONE = "watershed/run_zone"
+WS_STOP = "watershed/stop"

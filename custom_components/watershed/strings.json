@@ -16,6 +16,18 @@
       "already_configured": "This controller is already set up."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Watering control",
+        "description": "Watershed ships read-only. Turn watering control on only when you're ready for it to command the controller. It stays in dry-run (commands are logged, never sent) until you also clear that box.",
+        "data": {
+          "enable_control": "Enable watering control",
+          "control_dry_run": "Dry run (log commands, don't send them)"
+        }
+      }
+    }
+  },
   "entity": {
     "sensor": {
       "firmware": {

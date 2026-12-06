@@ -15,7 +15,11 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
 from .backup import async_load_master, summarize
-from .const import DOMAIN, WS_BACKUP_DOWNLOAD, WS_BACKUP_SUMMARY, WS_GET_DATA, WS_GET_MAP, WS_SAVE_MAP
+from .const import (
+    DOMAIN, WS_BACKUP_DOWNLOAD, WS_BACKUP_SUMMARY, WS_CONTROL_STATUS,
+    WS_GET_DATA, WS_GET_MAP, WS_RUN_ZONE, WS_SAVE_MAP, WS_STOP,
+)
+from .control import WatershedControlError
 from .storage import async_load_map, async_save_map
 
 
@@ -41,7 +45,15 @@ def _snapshot(coordinator) -> dict:
         "idle": data.device_status.idle,
         "running": data.dashboard.is_running,
         "run_log": coordinator.run_log.summary() if getattr(coordinator, "run_log", None) else {"zones": {}, "active": {}},
+        "control": _control_status(coordinator),
     }
+
+
+def _control_status(coordinator) -> dict:
+    control = getattr(coordinator, "control", None)
+    if control is None:
+        return {"status": "disabled", "enabled": False, "dry_run": True}
+    return {"status": control.status, "enabled": control.enabled, "dry_run": control.dry_run}
 
 
 @websocket_api.websocket_command({vol.Required("type"): WS_GET_DATA})
@@ -104,9 +116,74 @@ async def _ws_backup_download(hass: HomeAssistant, connection, msg) -> None:
     connection.send_result(msg["id"], backup)
 
 
+@websocket_api.websocket_command({vol.Required("type"): WS_CONTROL_STATUS})
+@websocket_api.async_response
+async def _ws_control_status(hass: HomeAssistant, connection, msg) -> None:
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    connection.send_result(msg["id"], _control_status(coordinator))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_RUN_ZONE,
+    vol.Required("zone"): int,
+})
+@websocket_api.async_response
+async def _ws_run_zone(hass: HomeAssistant, connection, msg) -> None:
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    control = getattr(coordinator, "control", None)
+    if control is None or not control.enabled:
+        connection.send_error(msg["id"], "control_disabled",
+                              "Watering control is off. Turn it on in the integration's options.")
+        return
+    try:
+        desc = await control.async_head_descriptor(msg["zone"])
+        result = await control.async_run_zone(desc["term"], desc["id"])
+    except WatershedControlError as err:
+        connection.send_error(msg["id"], "control_error", str(err))
+        return
+    connection.send_result(msg["id"], {
+        "zone": msg["zone"], "sent": result.sent, "accepted": result.accepted,
+        "status": result.status, "detail": result.detail,
+    })
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): WS_STOP})
+@websocket_api.async_response
+async def _ws_stop(hass: HomeAssistant, connection, msg) -> None:
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    control = getattr(coordinator, "control", None)
+    if control is None or not control.enabled:
+        connection.send_error(msg["id"], "control_disabled",
+                              "Watering control is off. Turn it on in the integration's options.")
+        return
+    try:
+        result = await control.async_stop()
+    except WatershedControlError as err:
+        connection.send_error(msg["id"], "control_error", str(err))
+        return
+    connection.send_result(msg["id"], {
+        "sent": result.sent, "accepted": result.accepted,
+        "status": result.status, "detail": result.detail,
+    })
+
+
 def async_register_ws(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _ws_get_data)
     websocket_api.async_register_command(hass, _ws_get_map)
     websocket_api.async_register_command(hass, _ws_save_map)
     websocket_api.async_register_command(hass, _ws_backup_summary)
     websocket_api.async_register_command(hass, _ws_backup_download)
+    websocket_api.async_register_command(hass, _ws_control_status)
+    websocket_api.async_register_command(hass, _ws_run_zone)
+    websocket_api.async_register_command(hass, _ws_stop)

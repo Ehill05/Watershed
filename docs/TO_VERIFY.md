@@ -16,8 +16,10 @@ behaviour that depends on them is trusted. Each entry says how to check it.
   set up as rain, active = tripped).
 
 ## Seeding end-time format (`seedUntil`)
-- Check: turn seeding on for one zone in the Irrigreen app, refresh, read the value,
-  turn it off again. Currently shown as a date if it looks like epoch seconds.
+- Resolved from the Dec 2026 capture: toggling seeding in the app writes
+  `POST /sprinkler_pref/<n> {"doubleCoverage":...,"seedUntil":<epoch>}`, so `seedUntil`
+  is epoch seconds (0 = off). Seed mode raises sweep speed to cut seed washout; it is
+  not a separate watering pattern. Still worth a glance that the shown date matches.
 
 ## Shape number vs zone number
 - `/shape/<n>` is read by zone number; each zone's settings also carry `"shape": 1`.
@@ -35,9 +37,12 @@ behaviour that depends on them is trusted. Each entry says how to check it.
   exactly (compare a fresh read against the backup) before offering it.
 
 ## Control phase (spring)
-- Whether start/stop commands write to the controller's flash (a forum report says
-  writes go straight to flash). Keep commands to start/stop only and measure before
-  relying on frequent use.
+- The command layer is built (`control.py` / `executor.py`) and gated off; the full
+  spring checklist lives in **CONTROL_DESIGN.md** (local write takes effect; does
+  `action play` run fed RAM points or the stored shape; descriptor source; idle-retract
+  timing; precip per rev; force-cancel the editor before save). The flash question is
+  resolved from the capture: run_desc / programming / point / action / job-exit are
+  runtime (no flash); only `/igsprinkler/<n>/shape` persists.
 - What `/device_status` and the dashboard report while a zone is running.
 
 ## Shape distance units (micrometres)
@@ -87,10 +92,12 @@ Confirmed command map (method + path), from the app's controller client:
 - System writes (POST): `/system/action` (body `{"action":"..."}`; only known values
   are `clear_credentials` and `roll_offline`, both destructive -- NOT watering),
   `/system/set`, `/system_pref`, `/system/setup/<n>`.
-- Jobs (POST): `/job/{blowout,calibrate,simple_calibrate,diagnostic,scan_identify}/start`
-  and `.../signal`; `/job/exit` stops the running job; `/job/status` reads it.
-  Running a single head is the calibrate job. Watering proper is schedule-based
-  (second client: `/system/schedules`, `/system/schedule/`, `/valve/`, `/move`, `/shape`).
+- Jobs (POST): corrected by the Dec 2026 dynamic capture -- running a zone is **not**
+  the calibrate job. Run-now is `POST /job/schedule/start` with `{op:"run_desc",...}`;
+  live play is `/job/programming/start` (goto_point) + `/igsprinkler/<n>/point` +
+  `/igsprinkler/<n>/action {play|rotate_stop|exit_all}`; stop is `/job/exit`. The
+  calibrate/diagnostic jobs are head throw-measurement, not watering. Full captured
+  command map and bodies are in **CONTROL_DESIGN.md**.
 
 Probe results against the live controller (water off):
 - Empty-body `POST {}` to `/system_pref`, `/system/set`, `/system/action` all returned
@@ -100,10 +107,12 @@ Probe results against the live controller (water off):
   write schema differs from the GET read view (the app's `/system_pref` write takes a
   `Df.l` object or a list, not the whole prefs object). So writes are validated, not
   blind-accepted (reassuring for brick risk), and a real write needs the correct body.
-- NOT yet proven: that a well-formed local write actually takes effect. Next step is to
-  extract the exact write body from the decompile (start with a per-zone water-adjust or
-  a single `/system/set` field) and do a change-then-restore round-trip, read back to
-  confirm. Then wire start/stop + per-zone control into Watershed.
+- The exact well-formed bodies are now captured (the app's own `run_desc` / play /
+  point / shape payloads, reproduced in `control.py` and asserted in
+  `tests/test_control.py`). What remains unproven is that the identical POST to the
+  controller's local `:80` takes effect the same way the MQTT-relayed one does -- a
+  benign change-then-restore round-trip with read-back, in spring (checklist in
+  CONTROL_DESIGN.md). The control layer is built and wired but gated off until then.
 
 Live-run telemetry for the progress feature:
 - `/device_status` has a `workers` array (4 entries), each `{cmd, cmdData, desc}`, all

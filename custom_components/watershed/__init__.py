@@ -6,8 +6,14 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
 from .backup import MasterBackup
-from .const import DOMAIN
+from .const import (
+    CONF_CONTROL_DRY_RUN, CONF_ENABLE_CONTROL, DEFAULT_CONTROL_DRY_RUN,
+    DEFAULT_ENABLE_CONTROL, DOMAIN,
+)
+from .control import WatershedControl
 from .coordinator import WatershedCoordinator
 from .panel import async_register_panel, async_remove_panel
 from .runlog import RunLog
@@ -24,6 +30,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: WatershedConfigEntry) ->
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
+    # Watering control: always attached so the panel can report its state, but
+    # inert unless opted in via options (and dry-run until that's cleared too).
+    enabled = entry.options.get(CONF_ENABLE_CONTROL, DEFAULT_ENABLE_CONTROL)
+    dry_run = entry.options.get(CONF_CONTROL_DRY_RUN, DEFAULT_CONTROL_DRY_RUN)
+    coordinator.control = WatershedControl(
+        coordinator.host, async_get_clientsession(hass),
+        enabled=enabled, dry_run=dry_run,
+    )
+    # Reload when the options (the control gates) change.
+    entry.async_on_unload(entry.add_update_listener(_async_reload_on_options))
+
     # One-time master backup of the controller's original zones and settings.
     coordinator.master_backup = MasterBackup(hass, coordinator)
     await coordinator.master_backup.async_start()
@@ -36,6 +53,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: WatershedConfigEntry) ->
     async_register_ws(hass)
     await async_register_panel(hass)
     return True
+
+
+async def _async_reload_on_options(hass: HomeAssistant, entry: WatershedConfigEntry) -> None:
+    """Re-read the control gates when options change."""
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: WatershedConfigEntry) -> bool:
