@@ -56,7 +56,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: WatershedConfigEntry) ->
 
 
 async def _async_reload_on_options(hass: HomeAssistant, entry: WatershedConfigEntry) -> None:
-    """Re-read the control gates when options change."""
+    """Reload when the options (control gates) change.
+
+    This listener also fires when the coordinator persists a rediscovered IP into
+    entry.data; that isn't an options change, so skip the reload in that case to
+    avoid tearing the entry down mid-poll.
+    """
+    coordinator = getattr(entry, "runtime_data", None)
+    if coordinator is not None and getattr(coordinator, "_last_options", None) == dict(entry.options):
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 
