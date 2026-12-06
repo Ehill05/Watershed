@@ -8,10 +8,13 @@ exist here yet - those are added after spring validation, behind safety guards.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from dataclasses import dataclass, field
 
 import aiohttp
+
+_LOGGER = logging.getLogger(__name__)
 
 from .model import (
     SystemInfo, Dashboard, ZonesDashboard, Schedules, DeviceStatus, SystemPref, Zone, Schedule, ZonePref, ZoneShape,
@@ -70,7 +73,15 @@ class WatershedApi:
         return await self._get("/ping")
 
     async def async_get_data(self) -> WatershedData:
-        """Fetch the read endpoints concurrently and return a parsed snapshot."""
+        """Fetch the read endpoints concurrently and return a parsed snapshot.
+
+        The live-state endpoints (dashboard, zones, device status) are required;
+        if the controller can't serve any of them the fetch fails and Home
+        Assistant retries. The rest - firmware info, schedules, system prefs -
+        are best-effort: a controller that 404s one of them (some firmware/boot
+        states don't serve every path locally) still sets up, with that piece
+        defaulting empty, rather than blocking the whole integration.
+        """
         info, dash, zones, scheds, dev, pref = await asyncio.gather(
             self._get("/system/info"),
             self._get("/system/dashboard"),
@@ -78,7 +89,26 @@ class WatershedApi:
             self._get("/system/schedules"),
             self._get("/device_status"),
             self._get("/system_pref"),
+            return_exceptions=True,
         )
+
+        # Required live state: fail (and let HA retry) only if a core read is unusable.
+        for path, result in (("/system/dashboard", dash),
+                             ("/system/zones_dashboard", zones),
+                             ("/device_status", dev)):
+            if isinstance(result, Exception):
+                raise WatershedApiError(f"{path}: {result}")
+
+        def _opt(result, default, path):
+            if isinstance(result, Exception):
+                _LOGGER.debug("optional read %s unavailable: %s", path, result)
+                return default
+            return result
+
+        info = _opt(info, {}, "/system/info")
+        scheds = _opt(scheds, {}, "/system/schedules")
+        pref = _opt(pref, {}, "/system_pref")
+
         zone_list = ZonesDashboard.from_api(zones).zones
         if not self._zone_prefs_at or time.monotonic() - self._zone_prefs_at > ZONE_PREF_INTERVAL:
             await self._refresh_zone_prefs([z.zone for z in zone_list])
