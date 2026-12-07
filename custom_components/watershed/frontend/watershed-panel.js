@@ -12,7 +12,7 @@
  */
 
 // Irrigreen spec: programmable throw 5-30 ft per head.
-const WS_VERSION = "0.23.1";
+const WS_VERSION = "0.24.0";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -325,7 +325,7 @@ class WatershedPanel extends HTMLElement {
         :host{--bg:#0E1318;--panel:#141c24;--card:#141c24;--card2:#111920;--well:#0f1720;--line:#263240;--line2:#1d2731;--ink:#E8EEF2;--sub:#8CA0AD;--faint:#5d6f7c;
               --teal:#35D0A5;--green:#5fbf2f;--blue:#4FA8E8;--amber:#E0A33C;--pink:#ff7a9c;
               --mon:#4FA8E8;--tue:#E0A33C;--wed:#B98CF0;--thu:#F07C82;--fri:#5ED4D8;--sat:#E9D45B;--sun:#E77FC3;
-              display:block;height:100%;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif;}
+              display:block;min-height:100vh;min-height:100dvh;box-sizing:border-box;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif;}
         /* One width and one left edge on every tab: title, tabs and page all line up,
            and nothing changes width when you switch tabs. */
         .wrap{max-width:1280px;margin:0 auto;padding:18px 24px 60px;box-sizing:border-box;}
@@ -489,6 +489,13 @@ class WatershedPanel extends HTMLElement {
         #lmap{width:100%;height:clamp(460px, calc(100vh - 300px), 1600px);border:1px solid var(--line);border-radius:12px;background:#0b1013;box-sizing:border-box;}
         .hd{width:22px;height:22px;border-radius:50%;background:var(--amber);color:#1b222a;font:700 12px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid #1b222a;box-shadow:0 0 0 1px #0007;}
         .hd.sel{border-color:var(--teal);box-shadow:0 0 0 2px var(--teal);}
+        .refpt{width:20px;height:20px;border-radius:5px;background:#e8eef2;color:#0b1013;font:700 11px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid #0b1013;box-shadow:0 0 0 1px #0007;}
+        .refpt.sm{display:inline-flex;width:22px;height:22px;flex:none;}
+        .lgrid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:22px;margin-top:16px;}
+        .lrow{display:flex;align-items:center;gap:8px;margin:7px 0;} .lrow input{flex:1;min-width:0;}
+        .lsvg{width:100%;height:auto;background:#0f161c;border:1px solid var(--line);border-radius:12px;}
+        .lsteps{font-size:13px;line-height:1.5;color:var(--sub);margin:12px 0;} .lsteps ol{margin:6px 0 0;padding-left:20px;} .lsteps li{margin:4px 0;} .lsteps b{color:var(--ink);}
+        .lres{margin-top:10px;font-size:13.5px;}
         .hd.un{background:#5b6670;color:#e8eef2;} .hd.run{background:var(--green);}
         .vtx{width:12px;height:12px;border-radius:50%;background:#0b1013;border:2px solid var(--teal);}
         .rhandle{width:20px;height:20px;border-radius:50%;background:#35D0A5;color:#0b1013;font:700 13px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid #0b1013;cursor:grab;box-shadow:0 0 0 1px #0007;}
@@ -528,7 +535,7 @@ class WatershedPanel extends HTMLElement {
           nav button{padding:10px 10px;font-size:13.5px;}
           input:not([type=checkbox]):not([type=radio]):not([type=range]),select{max-width:100%;box-sizing:border-box;}
           .phact select{flex:1 1 100%;}
-          .sgrid,.rgrid,.row2,.modal .cols{grid-template-columns:1fr;}
+          .sgrid,.rgrid,.row2,.modal .cols,.lgrid{grid-template-columns:1fr;}
           .sgrid > div:first-child svg{max-width:200px;height:auto;}
           .modal{padding:8px;align-items:flex-start;}
           .sheet{padding:16px;border-radius:16px;max-height:calc(100vh - 16px);}
@@ -1467,7 +1474,7 @@ class WatershedPanel extends HTMLElement {
     const side = s ? `<div style="font-weight:700">${this._esc(s.name)}</div><div class="sub" style="margin-top:2px">${tag(s) === "number" ? "Number" : "State"}${s.unit ? " · unit " + this._esc(s.unit) : ""} · now ${this._esc(s.state)}</div>
         <div class="lbl">Tests that fit</div><ul class="fit">${this._fitTests(s).map((t) => `<li>${this._esc(t)}</li>`).join("")}</ul>
         <button class="xbtn go" data-use style="margin-top:14px;width:100%">Use this entity</button>` : `<div class="sub">Pick an entity on the left.</div>`;
-    const title = { sensor: "Add sensor", mower: "Pick the mower", weather: "Pick a weather entity" }[p.kind];
+    const title = { sensor: "Add sensor", mower: "Pick the mower", weather: "Pick a weather entity", tracker: "Pick the Yarbo's position entity" }[p.kind];
     const m = this._modal("cpick", `<div class="sheet" style="width:min(820px,100%)" role="dialog" aria-label="${title}">
       <div style="display:flex;justify-content:space-between;align-items:flex-start"><div><div style="font-size:18px;font-weight:700">${title}</div><div class="sub" style="margin-top:2px">Pick any Home Assistant entity. Watershed offers only the tests that fit it.</div></div><button class="xbtn ghost sm" data-x>✕</button></div>
       <input id="pkq" class="search" placeholder="Search by name or entity id" value="${this._esc(p.q)}" autocomplete="off">
@@ -1702,6 +1709,245 @@ class WatershedPanel extends HTMLElement {
       if (prog.tiers.length && !confirm(`Replace your ${prog.tiers.length} tier${prog.tiers.length === 1 ? "" : "s"} with the ${doc.tiers.length} in this file? Your address setting is kept.`)) return;
       this._saveProgram(Object.assign({}, prog, { tiers: doc.tiers, season: doc.season || null, active: null }));
     });
+  }
+
+  /* ---------- locating heads precisely: tape measure from reference points, or Yarbo X-marks (locate.py) ---------- */
+  _refs() { if (!Array.isArray(this._map.refs)) this._map.refs = []; return this._map.refs; }
+  _refTies() { if (!Array.isArray(this._map.refTies)) this._map.refTies = []; return this._map.refTies; }
+  _nextRefName() {
+    const used = new Set(this._refs().map((r) => r.name));
+    for (let i = 0; i < 26; i++) { const n = String.fromCharCode(65 + i); if (!used.has(n)) return n; }
+    return "R" + (this._refs().length + 1);
+  }
+  _drawRefs() {
+    const L = window.L; if (!this._lRefs) this._lRefs = L.layerGroup().addTo(this._lmap);
+    this._lRefs.clearLayers();
+    const show = this._edit && this._sub === "heads";
+    if (!show) return;
+    const tool = this._headTool === "refs";
+    for (const r of this._refs()) {
+      const mk = L.marker([r.lat, r.lng], { draggable: tool, interactive: tool, icon: L.divIcon({ className: "", html: `<div class="refpt">${this._esc(r.name)}</div>`, iconSize: [20, 20], iconAnchor: [10, 10] }) }).addTo(this._lRefs);
+      if (!tool) continue;
+      mk.on("drag", (ev) => { const l = ev.target.getLatLng(); r.lat = +l.lat.toFixed(8); r.lng = +l.lng.toFixed(8); this._dirty = true; });
+      mk.on("dragend", () => this._renderMapToolbar());
+      mk.on("dblclick", (ev) => { L.DomEvent.stop(ev); this._deleteRef(r); });
+      mk.on("click", (ev) => L.DomEvent.stop(ev));
+    }
+  }
+  _deleteRef(r) {
+    if (!confirm(`Remove reference point ${r.name}? Tape distances measured from it are kept on the heads but no longer used.`)) return;
+    this._map.refs = this._refs().filter((x) => x !== r);
+    this._map.refTies = this._refTies().filter((t) => t.a !== r.id && t.b !== r.id);
+    this._dirty = true; this._redraw(); this._renderMapToolbar();
+  }
+  _fmtLen(m) {
+    if (m == null || isNaN(m)) return "–";
+    const inch = Math.abs(m) / 0.3048 * 12;
+    if (inch < 0.5) return "less than ½ in";
+    if (inch < 12) return (inch < 1 ? inch.toFixed(1) : Math.round(inch)) + " in";
+    const ft = Math.floor(inch / 12), r = Math.round(inch - ft * 12);
+    return r === 12 ? `${ft + 1} ft` : r ? `${ft} ft ${r} in` : `${ft} ft`;
+  }
+
+  _openLocate(tab) {
+    const h = this._selHeadObj(); if (!h) return;
+    this._loc = { head: h, tab: tab || (this._refs().length >= 2 ? "tape" : (this._settings().yarboEntity ? "yarbo" : "tape")), res: null, track: null, trackRes: null, keep: null, guess: { lat: h.lat, lng: h.lng } };
+    this._renderLocate();
+    if (this._loc.tab === "tape") this._tapeSolve(); else this._trackPoll(true);
+  }
+  _closeLocate() { this._loc = null; clearInterval(this._trackT); this._trackT = null; this._modal("cloc", null); }
+  _renderLocate() {
+    const s = this._loc; if (!s) return;
+    const h = s.head, title = h.zone != null ? `Locate head ${h.zone} · ${this._esc(this._zoneMeta(h.zone).name)}` : "Locate this head";
+    const tabs = `<div class="xseg" style="margin-top:12px"><button data-ltab="tape" class="${s.tab === "tape" ? "on" : ""}">Tape measure</button><button data-ltab="yarbo" class="${s.tab === "yarbo" ? "on" : ""}">Yarbo X-marks</button></div>`;
+    const body = s.tab === "tape" ? this._tapeBody() : this._yarboBody();
+    const m = this._modal("cloc", `<div class="sheet" style="width:min(860px,100%)" role="dialog" aria-label="${title}">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start"><div><div style="font-size:18px;font-weight:700">${title}</div>
+        <div class="sub" style="margin-top:2px">${h.located ? `Last located by ${h.located.method === "tape" ? "tape measure" : "Yarbo"} on ${this._esc(String(h.located.at).slice(0, 10))}.` : "Placed by hand on the map so far."}</div></div><button class="xbtn ghost sm" data-x>✕</button></div>
+      ${tabs}<div class="lgrid">${body}</div></div>`, () => this._closeLocate());
+    m.querySelectorAll("[data-ltab]").forEach((b) => b.addEventListener("click", () => { s.tab = b.dataset.ltab; this._renderLocate(); if (s.tab === "tape") this._tapeSolve(); else this._trackPoll(true); }));
+    if (s.tab === "tape") this._wireTape(m); else this._wireYarbo(m);
+  }
+  _locApply(ll, meta) {
+    const s = this._loc, h = s.head;
+    h.lat = +(+ll.lat).toFixed(8); h.lng = +(+ll.lng).toFixed(8);
+    h.located = Object.assign({ at: new Date().toISOString() }, meta);
+    this._dirty = true; this._closeLocate(); this._redraw(); this._renderMapToolbar(); this._saveMap();
+  }
+
+  /* SVG sketch of the solve in local metres around the head's map position. */
+  _locSvg(items) {
+    const W = 320, H = 260, pts = [];
+    for (const it of items) for (const p of it.pts || (it.c ? [it.c] : [])) pts.push(p);
+    if (!pts.length) pts.push([0, 0]);
+    let minx = Math.min(...pts.map((p) => p[0])), maxx = Math.max(...pts.map((p) => p[0]));
+    let miny = Math.min(...pts.map((p) => p[1])), maxy = Math.max(...pts.map((p) => p[1]));
+    const span = Math.max(maxx - minx, maxy - miny, 2) * 1.2, cx = (minx + maxx) / 2, cy = (miny + maxy) / 2;
+    const k = Math.min(W, H) / span, X = (x) => W / 2 + (x - cx) * k, Y = (y) => H / 2 - (y - cy) * k;
+    let out = `<svg viewBox="0 0 ${W} ${H}" class="lsvg" role="img" aria-label="Sketch of the measurement">`;
+    for (const it of items) {
+      if (it.kind === "track") out += `<polyline points="${it.pts.map((p) => X(p[0]).toFixed(1) + "," + Y(p[1]).toFixed(1)).join(" ")}" fill="none" stroke="#5b6670" stroke-width="1.5"/>`;
+      if (it.kind === "line") { const [ux, uy] = it.u, L = span; out += `<line x1="${X(it.c[0] - ux * L)}" y1="${Y(it.c[1] - uy * L)}" x2="${X(it.c[0] + ux * L)}" y2="${Y(it.c[1] + uy * L)}" stroke="${it.color}" stroke-width="1.5" ${it.dash ? 'stroke-dasharray="5 4"' : ""}/>`; }
+      if (it.kind === "circle") out += `<circle cx="${X(it.c[0])}" cy="${Y(it.c[1])}" r="${Math.max(1, it.r * k)}" fill="none" stroke="#3d6d8f" stroke-width="1" stroke-dasharray="3 3"/>`;
+      if (it.kind === "ref") out += `<rect x="${X(it.c[0]) - 7}" y="${Y(it.c[1]) - 7}" width="14" height="14" rx="3" fill="#e8eef2"/><text x="${X(it.c[0])}" y="${Y(it.c[1]) + 4}" text-anchor="middle" font-size="10" font-weight="700" fill="#0b1013">${this._esc(it.label)}</text>`;
+      if (it.kind === "old") out += `<circle cx="${X(it.c[0])}" cy="${Y(it.c[1])}" r="6" fill="none" stroke="#8a96a0" stroke-width="1.5" stroke-dasharray="2 2"/>`;
+      if (it.kind === "alt") out += `<circle cx="${X(it.c[0])}" cy="${Y(it.c[1])}" r="5" fill="none" stroke="#c9b6f5" stroke-width="1.5"/>`;
+      if (it.kind === "new") out += `<circle cx="${X(it.c[0])}" cy="${Y(it.c[1])}" r="7" fill="var(--teal)" stroke="#0b1013" stroke-width="2"/>`;
+    }
+    const bar = [1, 2, 5, 10, 20, 50, 100].map((f) => f * 0.3048).find((v) => v * k > 50) || 30.48;
+    out += `<line x1="12" y1="${H - 12}" x2="${12 + bar * k}" y2="${H - 12}" stroke="#8a96a0" stroke-width="2"/><text x="12" y="${H - 18}" font-size="10" fill="#8a96a0">${this._fmtLen(bar)}</text>`;
+    return out + "</svg>";
+  }
+
+  /* --- tape measure --- */
+  _tapeBody() {
+    const s = this._loc, h = s.head, refs = this._refs(), ties = this._refTies(), tape = h.tape || {};
+    if (refs.length < 2) {
+      return `<div style="grid-column:1/-1"><div class="lsteps"><b>Measure from two or more fixed points.</b> House corners, a fence post or a driveway corner work well: anything you can hook a tape on that won't move.
+        <ol><li>Add the points: close this, choose <b>Reference points</b> in the Heads toolbar, and click each one on the map (as close as the map allows; the tape fixes the rest).</li>
+        <li>Measure between the reference points once (catches a wrong reading later).</li><li>For each head, measure from two or three of them. Watershed works out where it is.</li></ol></div>
+        <button class="xbtn go" data-addrefs>Add reference points on the map</button></div>`;
+    }
+    const pairs = []; for (let i = 0; i < refs.length; i++) for (let j = i + 1; j < refs.length; j++) pairs.push([refs[i], refs[j]]);
+    const tieVal = (a, b) => { const t = ties.find((x) => (x.a === a.id && x.b === b.id) || (x.a === b.id && x.b === a.id)); return t ? t.d : ""; };
+    const r = s.res;
+    let result = `<div class="sub">Enter at least two distances.</div>`;
+    if (r && r.ok) {
+      result = `<div class="lres"><div><b>${this._fmtLen(r.moved_m)}</b> from where it is on the map now</div>
+        <div class="sub">Readings agree to within ${this._fmtLen(r.worst_m)}.</div>
+        ${r.warning ? `<div class="warn" style="margin-top:8px">${this._esc(r.warning)}</div>` : ""}
+        ${r.note ? `<div class="sub" style="margin-top:6px">${this._esc(r.note)}</div>` : ""}
+        ${r.other_side ? `<div class="sub" style="margin-top:6px">With these points the head could also be on the other side, ${this._fmtLen(r.other_side_m)} away (hollow purple). <button class="xbtn ghost sm" data-flip>It's on the other side</button></div>` : ""}</div>`;
+    } else if (r && r.error) result = `<div class="sub">${this._esc(r.error)}</div>`;
+    const sk = [];
+    if (r && r.ok) {
+      for (const ref of refs) { const p = r.local.refs[ref.id]; if (!p) continue; sk.push({ kind: "ref", c: p, label: ref.name });
+        const d = (r.residuals.find((x) => x.a === ref.id && x.b === "_head") || {}).measured; if (d) sk.push({ kind: "circle", c: p, r: d }); }
+      sk.push({ kind: "old", c: this._toLocalM({ lat: h.lat, lng: h.lng }, s.guess) });
+      if (r.other_side) { const f = this._toLocalM(r.other_side, s.guess); sk.push({ kind: "alt", c: f }); }
+      sk.push({ kind: "new", c: r.local.head });
+    }
+    return `<div><div class="lbl">From each reference point to this head</div>
+        ${refs.map((ref) => `<div class="lrow"><span class="refpt sm">${this._esc(ref.name)}</span><input data-tape="${ref.id}" value="${this._esc(tape[ref.id] || "")}" placeholder="e.g. 23' 6&quot; or 7.2 m" inputmode="text" autocomplete="off"></div>`).join("")}
+        <details ${ties.length ? "" : "open"} style="margin-top:14px"><summary class="lbl" style="display:list-item;cursor:pointer">Between reference points (measure once)</summary>
+        ${pairs.map(([a, b]) => `<div class="lrow"><span class="refpt sm">${this._esc(a.name)}</span><span class="sub">to</span><span class="refpt sm">${this._esc(b.name)}</span><input data-tie="${a.id}|${b.id}" value="${this._esc(tieVal(a, b))}" placeholder="optional" autocomplete="off"></div>`).join("")}</details>
+        <div class="sub" style="margin-top:10px">Hook the tape on the reference point and read it at the centre of the head's cap. Feet and inches (23' 6"), decimal feet or metres all work.</div></div>
+      <div><div id="lsk">${sk.length ? this._locSvg(sk) : ""}</div>${result}
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px"><button class="xbtn" data-x2>Cancel</button><button class="xbtn go" data-tapply ${r && r.ok ? "" : "disabled"}>Move head here</button></div></div>`;
+  }
+  _toLocalM(ll, o) { const kx = M_PER_DEG * Math.cos(o.lat * Math.PI / 180); return [(ll.lng - o.lng) * kx, (ll.lat - o.lat) * M_PER_DEG]; }
+  _wireTape(m, rightOnly) {
+    const s = this._loc, h = s.head;
+    const x2 = m.querySelector("[data-x2]"); if (x2) x2.addEventListener("click", () => this._closeLocate());
+    const flip = m.querySelector("[data-flip]"); if (flip) flip.addEventListener("click", () => { s.guess = s.res.other_side; this._tapeSolve(true); });
+    const ap = m.querySelector("[data-tapply]"); if (ap) ap.addEventListener("click", () => this._locApply(s.res.head, { method: "tape", worst_m: s.res.worst_m }));
+    if (rightOnly) return;
+    const add = m.querySelector("[data-addrefs]"); if (add) add.addEventListener("click", () => { this._closeLocate(); this._headTool = "refs"; this._applyMode(); this._renderMapToolbar(); this._redraw(); });
+    m.querySelectorAll("[data-tape]").forEach((i) => i.addEventListener("input", () => { h.tape = Object.assign({}, h.tape, { [i.dataset.tape]: i.value.trim() }); this._dirty = true; this._tapeSolve(); }));
+    m.querySelectorAll("[data-tie]").forEach((i) => i.addEventListener("input", () => {
+      const [a, b] = i.dataset.tie.split("|"); const ties = this._refTies().filter((t) => !((t.a === a && t.b === b) || (t.a === b && t.b === a)));
+      if (i.value.trim()) ties.push({ a, b, d: i.value.trim() }); this._map.refTies = ties; this._dirty = true; this._tapeSolve();
+    }));
+  }
+  _tapeSolve(now) {
+    const s = this._loc; if (!s || s.tab !== "tape") return;
+    clearTimeout(this._tapeT);
+    this._tapeT = setTimeout(async () => {
+      const dist = Object.fromEntries(Object.entries(s.head.tape || {}).filter(([, v]) => v));
+      if (Object.keys(dist).length < 2 || this._refs().length < 2) { s.res = null; this._refreshLocate(); return; }
+      try { s.res = await this._cws("locate_tape", { refs: this._refs(), ties: this._refTies(), head: s.guess, distances: dist }); }
+      catch (e) { s.res = { ok: false, error: this._wsErr(e) }; }
+      this._refreshLocate();
+    }, now ? 0 : 350);
+  }
+  /* Re-render the right-hand column only, so typing isn't interrupted. */
+  _refreshLocate() {
+    const s = this._loc; if (!s) return;
+    const m = this.shadowRoot.getElementById("cloc"); if (!m) return;
+    const tmp = document.createElement("div"); tmp.innerHTML = s.tab === "tape" ? this._tapeBody() : this._yarboBody();
+    const grid = m.querySelector(".lgrid"); if (!grid || grid.children.length < 2 || tmp.children.length < 2) { this._renderLocate(); return; }
+    const right = tmp.children[1];
+    grid.replaceChild(right, grid.children[1]);
+    if (s.tab === "tape") this._wireTape(right, true); else this._wireYarbo(right, true);
+  }
+
+  /* --- Yarbo X-marks --- */
+  _yarboBody() {
+    const s = this._loc, set = this._settings(), st = s.track || {}, r = s.trackRes;
+    const rec = st.recording;
+    const fixes = Object.entries(st.fix_values || {});
+    const keep = s.keep || new Set(fixes.filter(([v]) => /^(4|fix(ed)?|rtk[_ ]?fix(ed)?)$/i.test(v)).map(([v]) => v));
+    if (!s.keep && keep.size) s.keep = keep;
+    const left = `<div><div class="lbl">Yarbo position entity</div>
+        <div class="ent"><span class="t">tracker</span><div style="flex:1;min-width:0"><b>${this._esc(set.yarboEntity ? this._entName(set.yarboEntity) : "None picked")}</b> <span class="sub">${this._esc(set.yarboEntity || "")}</span></div><button class="xbtn ghost sm" data-ypick>${set.yarboEntity ? "Change" : "Pick"}</button></div>
+        <div class="lsteps"><ol>
+          <li>Press <b>Start recording</b>. Home Assistant keeps recording while you switch to the Yarbo app.</li>
+          <li>Drive the Yarbo slowly across the head with the head under the middle of the robot. Turn round and come back along the same line.</li>
+          <li>Do the same again at about 90°. A third crossing (a ✱) makes it tighter.</li>
+          <li>Come back and press <b>Work it out</b>.</li></ol></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">${rec ? `<button class="xbtn stop" data-ystop>Stop recording</button>` : `<button class="xbtn run" data-ystart ${set.yarboEntity ? "" : "disabled"}>${st.count ? "Record again" : "Start recording"}</button>`}
+          <button class="xbtn go" data-ysolve ${st.count > 10 ? "" : "disabled"}>Work it out</button></div>
+        <div class="sub" style="margin-top:8px">${rec ? `Recording · ${st.count} points · ${st.seconds}s` : st.count ? `${st.count} points recorded (${st.seconds}s)` : "Nothing recorded yet."}${st.count && !st.has_accuracy ? " · the entity reports no accuracy, so every point is used" : ""}</div>
+        ${fixes.length ? `<div class="lbl">Use points where ${this._esc(st.fix_attribute)} is</div><span class="zchips">${fixes.map(([v, n]) => `<button class="${keep.has(v) ? "on" : ""}" data-yfix="${this._esc(v)}">${this._esc(v)} · ${n}</button>`).join("")}</span>
+          <div class="sub" style="margin-top:4px">Keep only RTK-fixed points (usually 4 or "fixed"; 5 is float).</div>` : ""}
+        ${set.yarboOffset != null ? `<div class="sub" style="margin-top:10px">Antenna offset learned: ${this._fmtLen(set.yarboOffset)} ${set.yarboOffset >= 0 ? "left" : "right"} of centre (used for passes driven one way only).</div>` : ""}</div>`;
+    let right = `<div class="sub">The sketch appears here after <b>Work it out</b>.</div>`;
+    if (r) {
+      const sk = [{ kind: "track", pts: r.track_local || [] }];
+      for (const ln of r.lines_local || []) sk.push({ kind: "line", c: ln.c, u: ln.u, color: ln.both_ways ? "#5fd0a8" : "#e6b450", dash: !ln.both_ways });
+      sk.push({ kind: "old", c: [0, 0] });
+      if (r.ok) sk.push({ kind: "new", c: r.local });
+      const q = { good: ["#5fd0a8", "Good"], fair: ["#e6b450", "Fair"], poor: ["#ff8fa3", "Poor: drive the passes again"] }[r.quality] || ["#8a96a0", ""];
+      right = `${this._locSvg(sk)}${r.ok ? `<div class="lres"><div><b style="color:${q[0]}">${q[1]}</b> · passes meet within ${this._fmtLen(r.spread_m)}</div>
+          <div class="sub">${r.lines} crossing line${r.lines === 1 ? "" : "s"} from ${r.passes} passes · ${this._fmtLen(r.moved_m)} from where it is on the map now${r.dropped ? ` · ${r.dropped} points left out` : ""}</div>
+          ${r.all_both_ways ? "" : `<div class="sub" style="margin-top:6px">Some lines were driven one way only (dashed)${set.yarboOffset != null ? "; corrected with the learned antenna offset" : ", so the antenna's offset from the robot's centre isn't cancelled. Drive each line both ways for the best result"}.</div>`}
+          ${r.antenna_offset_m != null ? `<div class="sub" style="margin-top:6px">Antenna measured ${this._fmtLen(r.antenna_offset_m)} ${r.antenna_offset_m >= 0 ? "left" : "right"} of centre.</div>` : ""}</div>`
+        : `<div class="warn" style="margin-top:8px">${this._esc(r.error)}</div>`}
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px"><button class="xbtn" data-x2>Cancel</button><button class="xbtn go" data-yapply ${r.ok && r.quality !== "poor" ? "" : "disabled"}>Move head here</button></div>`;
+    }
+    return left + `<div>${right}</div>`;
+  }
+  _wireYarbo(m, rightOnly) {
+    const s = this._loc, set = this._map.settings;
+    const on = (sel, fn) => { const b = m.querySelector(sel); if (b) b.addEventListener("click", fn); };
+    on("[data-x2]", () => this._closeLocate());
+    on("[data-yapply]", () => {
+      const r = s.trackRes;
+      if (r.antenna_offset_m != null && r.all_both_ways) set.yarboOffset = r.antenna_offset_m;
+      this._locApply(r.head, { method: "yarbo", spread_m: r.spread_m });
+    });
+    if (rightOnly) return;
+    on("[data-ypick]", () => { this._modal("cloc", null); const back = () => { this._renderLocate(); this._trackPoll(true); };
+      this._openPicker("tracker", (e) => { set.yarboEntity = e.entity_id; this._dirty = true; this._saveMap(); back(); }, back); });
+    on("[data-ystart]", async () => { s.trackRes = null; await this._trackCmd("start"); });
+    on("[data-ystop]", () => this._trackCmd("stop"));
+    on("[data-ysolve]", () => this._trackSolve());
+    m.querySelectorAll("[data-yfix]").forEach((b) => b.addEventListener("click", () => { const k = new Set(s.keep || []); k.has(b.dataset.yfix) ? k.delete(b.dataset.yfix) : k.add(b.dataset.yfix); s.keep = k; this._renderLocate(); }));
+  }
+  async _trackCmd(action) {
+    const s = this._loc; if (!s) return;
+    try { s.track = await this._cws("track", { action, entity: this._settings().yarboEntity }); }
+    catch (e) { alert(e && e.code === "unauthorized" ? "Only Home Assistant admins can record a track." : this._wsErr(e)); }
+    this._renderLocate(); this._trackPoll();
+  }
+  async _trackPoll(first) {
+    const s = this._loc; if (!s || s.tab !== "yarbo") return;
+    if (first) { try { s.track = await this._cws("track", { action: "status" }); } catch (e) { /* not admin */ } this._renderLocate(); }
+    clearInterval(this._trackT);
+    if (s.track && s.track.recording) this._trackT = setInterval(async () => {
+      if (!this._loc || this._loc.tab !== "yarbo") { clearInterval(this._trackT); return; }
+      try { this._loc.track = await this._cws("track", { action: "status" }); } catch (e) { return; }
+      const el = this.shadowRoot.querySelector("#cloc .lgrid > div:first-child .sub[style*='margin-top:8px']");
+      if (this._loc.track.recording && el) el.textContent = `Recording · ${this._loc.track.count} points · ${this._loc.track.seconds}s`;
+      else { clearInterval(this._trackT); this._renderLocate(); }
+    }, 2000);
+  }
+  async _trackSolve() {
+    const s = this._loc; if (!s) return;
+    const off = this._settings().yarboOffset;
+    try { s.trackRes = await this._cws("locate_track", Object.assign({ guess: s.guess }, s.keep && s.keep.size ? { keep: [...s.keep] } : {}, off != null ? { offset_m: off } : {})); }
+    catch (e) { s.trackRes = { ok: false, error: this._wsErr(e) }; }
+    this._renderLocate();
   }
 
   _schedule() {
@@ -2162,7 +2408,7 @@ class WatershedPanel extends HTMLElement {
   _applyMode() {
     if (!this._edit) { this._mode = "view"; return; }
     this._mode = { areas: "boundary", obstacles: "obstacle", zones: "zone",
-                   heads: { place: "head", move: "headsel", orient: "orient" }[this._headTool] || "headsel" }[this._sub] || "view";
+                   heads: { place: "head", move: "headsel", orient: "orient", refs: "ref" }[this._headTool] || "headsel" }[this._sub] || "view";
   }
 
 
@@ -2197,6 +2443,10 @@ class WatershedPanel extends HTMLElement {
     if (this._measuring) { this._measureAdd(e.latlng); return; }
     const ll = { lat: +e.latlng.lat.toFixed(7), lng: +e.latlng.lng.toFixed(7) };
     if (this._mode === "view") { this._selectHead(null); this._redraw(); this._renderZoneInfo(); return; }
+    if (this._mode === "ref") {
+      this._refs().push({ id: "r" + Date.now().toString(36), name: this._nextRefName(), lat: +e.latlng.lat.toFixed(8), lng: +e.latlng.lng.toFixed(8) });
+      this._dirty = true; this._redraw(); this._renderMapToolbar(); return;
+    }
     if (this._mode === "head") {
       const h = { id: this._newId(), zone: null, ...ll };
       this._map.heads.push(h); this._selectHead(h); this._dirty = true; this._redraw(); this._renderMapToolbar();
@@ -2502,6 +2752,7 @@ class WatershedPanel extends HTMLElement {
       }
       mk.on("click", (ev) => { L.DomEvent.stop(ev); this._selectHead(h); this._redraw(); this._renderMapToolbar(); this._renderZoneInfo(); });
     }
+    this._drawRefs();
     this._setHint();
   }
   _redrawHeading(oh, withHandle) {
@@ -2975,7 +3226,8 @@ class WatershedPanel extends HTMLElement {
         for (const n of list) aopts += `<option value="${n}">${n}${names[n] ? this._esc(" \u2014 " + names[n]) : ""}${used[n] && used[n] !== sh.id ? " (swap)" : ""}</option>`;
       }
       const ht = (k, l) => `<button data-ht="${k}" class="${this._headTool === k ? "on" : ""}">${l}</button>`;
-      row2 = `<span class="seg">${ht("place", "Place")}${ht("move", "Select / move")}${ht("orient", "Orient")}</span>
+      row2 = `<span class="seg">${ht("place", "Place")}${ht("move", "Select / move")}${ht("orient", "Orient")}${ht("refs", "Reference points")}</span>
+        <button id="locate" ${sh ? "" : "disabled"} title="pin this head down precisely: tape measure from reference points, or drive the Yarbo across it">Locate…</button>
         <span class="lbl">Zone</span><select id="assign" ${sh ? "" : "disabled"}>${aopts}</select>
         <button id="delhead" ${sh ? "" : "disabled"} title="remove the selected head (or press Delete)">Delete head</button>
         ${this._headTool === "orient" ? `<button id="flipdir" ${this._ctrlShape(sh) ? "" : "disabled"}>${sh && sh.reverse ? "Sweep: reversed" : "Sweep: normal"}</button>
@@ -3013,6 +3265,7 @@ class WatershedPanel extends HTMLElement {
     on("flipdir", () => { const h = this._selHeadObj(); if (!h) return; h.reverse = !h.reverse; this._dirty = true; if (this._isFitting()) this._fitCommit(h); else { this._renderMapToolbar(); this._redraw(); } });
     on("ctrlshape", () => this._useCtrlShape());
     on("delhead", () => this._deleteHead(this._selHeadObj()));
+    on("locate", () => this._openLocate());
     on("zonesel", (el) => { const n = parseInt(el.value, 10); if (isNaN(n)) return; this._selectHead(this._map.heads.find((h) => h.zone === n)); this._renderMapToolbar(); this._redraw(); });
     on("auto", () => this._autoLayout());
     on("autofit", () => this._autoFit());
@@ -3033,6 +3286,7 @@ class WatershedPanel extends HTMLElement {
       boundary: this._curBound != null ? "Click the map to add points to this yard area, then Finish area. Separate pieces of yard are separate areas." : "Drag a point to move it; double-click a point to delete it. + New yard area starts another piece.",
       obstacle: this._curObs != null ? `Click the map to outline the ${this._obsType || "house"}, then Finish obstacle. Auto-layout keeps spray off these.` : "Drag a point to move it; double-click to delete. + New obstacle outlines a house, bed or patio.",
       head: "Click the map to drop a head. It starts unnumbered (?) — pick its zone in the Zone menu. Place stays on until you pick another tool; a stray head can be removed with Delete head.",
+      ref: `Click the map to add a reference point (${this._refs().length} so far): a house corner, fence post or driveway corner you can hook a tape on. Drag to adjust; double-click to remove. Then select a head and press Locate…`,
       headsel: "Click a head to select it, then drag to move it. Delete head (or the Delete key) removes it.",
       orient: sh ? (this._ctrlShape(sh) ? "Drag the orange handle until the dotted outline (the controller's stored shape) lines up with the yard. Flip Sweep if it comes out mirrored, then Use controller shape." : "Drag the orange handle to where this head's stream points at startup.") : "Click a head to orient it.",
       zone: this._isFitting() ? `Fitting ${z}: drag the head to move its outline and the \u21bb handle to turn it until it matches the lawn (flip Sweep if it's mirrored). This sets where the head is and which way it faces. Edit points switches to point-by-point editing.` : z ? `Editing ${z}: click the map to add a point, drag to move, double-click to delete. Dashed ring = ${this._maxThrow().toFixed(1)} ft, this system's maximum throw (set in Settings). Points ${(this._map.zones[this._selZone] || []).length} / ${MAX_POINTS}.` : "Pick a zone (or click one on the map) to edit its shape.",

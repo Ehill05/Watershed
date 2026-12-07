@@ -146,20 +146,14 @@ Controller facts from `/system/info` (useful, non-sensitive):
 - Check in spring (live): each toggle shows up in the Irrigreen app, and the flow
   restrictor change doesn't disturb the head's throw.
 
-## Known UI bug: page background stops short
-On short pages the panel's dark background ends partway down the window and the
-area below shows Home Assistant's own background, so the page looks like it
-resizes as you switch tabs. Fix: give the panel host and its wrapper a minimum
-height of the full window (`:host{display:block;min-height:100vh}` plus the same
-on the wrapper, using `100dvh` where supported for phones).
-
-## Head positions: marking them precisely
-Today heads are placed by hand on the map. Options under consideration (see the
-chat notes from 2026-12-07):
-- A "Mark head here" button that stands on the head and averages the browser's
-  location for ~30 s, showing the accuracy it reached. Phone GPS alone is metres;
-  with an RTK receiver feeding Android's mock location it becomes centimetres.
-- Reading the Yarbo's RTK position from its Home Assistant integration
-  (`device_tracker`, plus local x/y if exposed) as a second way to mark points.
-- Satellite imagery is often offset by a metre or more, so precise points also
-  need a way to nudge the background to match them.
+## Locating heads (tape and Yarbo) on the real yard
+- Tape: with three reference points and the distances between them entered, the
+  "Readings agree to within" figure should stay under an inch or two. A bigger
+  figure means one reading is off.
+- Yarbo: which attribute the Yarbo integration uses for RTK fix (Watershed picks
+  any attribute named like "fix" or "rtk") and which value means fixed. Check the
+  chips under "Use points where ... is" after a recording.
+- Yarbo: whether the device_tracker updates often enough (about 1-2 per second is
+  expected while the Yarbo app is open) and whether it reports gps_accuracy.
+- The learned antenna offset should come out the same (within an inch) on
+  different heads.

@@ -23,10 +23,12 @@ from .const import (
     WS_RUN_ZONE, WS_SAVE_MAP, WS_SAVE_RESTRICTIONS, WS_SAVE_SCHEDULE, WS_SCHEDULE_PREVIEW,
     WS_SCHEDULE_WEEK, WS_SET_TIER, WS_SET_ZONE_PREF, WS_STOP,
     WS_CHECK_RULE, WS_EXPORT_CONDITIONS, WS_FIND_ENTITIES, WS_GET_CONDITIONS, WS_IMPORT_CONDITIONS,
-    WS_LOAD_PACK, WS_SAVE_CONDITIONS,
+    WS_LOAD_PACK, WS_SAVE_CONDITIONS, WS_LOCATE_TAPE, WS_LOCATE_TRACK, WS_TRACK,
 )
 from .control import WatershedControlError
 from . import conditions as cmod
+from . import locate as lmod
+from .tracker import TrackRecorder
 from . import plan as planmod
 from . import restrictions as rmod
 from .storage import (
@@ -607,7 +609,72 @@ async def _ws_check_rule(hass: HomeAssistant, connection, msg) -> None:
                                        "live": res["live"]})
 
 
+# --------------------------------------------------------------------------- #
+# Locating heads: tape measure and Yarbo X-marks (locate.py, tracker.py)
+# --------------------------------------------------------------------------- #
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_LOCATE_TAPE, vol.Required("refs"): list, vol.Optional("ties", default=[]): list,
+    vol.Required("head"): dict, vol.Required("distances"): dict,
+})
+@websocket_api.async_response
+async def _ws_locate_tape(hass: HomeAssistant, connection, msg) -> None:
+    """Where a head is from tape distances. Read-only: the panel decides whether to move it."""
+    try:
+        res = lmod.tape_locate(msg["refs"], msg["ties"], msg["head"], msg["distances"])
+    except (KeyError, TypeError, ValueError) as err:
+        connection.send_error(msg["id"], "bad_input", str(err))
+        return
+    connection.send_result(msg["id"], res)
+
+
+def _recorder(hass) -> TrackRecorder:
+    data = hass.data.setdefault(DOMAIN, {})
+    if "_track" not in data:
+        data["_track"] = TrackRecorder(hass)
+    return data["_track"]
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_TRACK, vol.Required("action"): vol.In(["start", "stop", "status", "clear"]),
+    vol.Optional("entity"): str, vol.Optional("points", default=False): bool,
+})
+@websocket_api.async_response
+async def _ws_track(hass: HomeAssistant, connection, msg) -> None:
+    """Record a position entity's track in Home Assistant (keeps going while you drive)."""
+    rec = _recorder(hass)
+    if msg["action"] == "start":
+        ent = msg.get("entity") or ""
+        st = hass.states.get(ent)
+        if st is None or not isinstance(st.attributes.get("latitude"), (int, float)):
+            connection.send_error(msg["id"], "no_position", "That entity doesn't report a latitude and longitude.")
+            return
+        rec.start(ent)
+    elif msg["action"] == "stop":
+        rec.stop()
+    elif msg["action"] == "clear":
+        rec.stop()
+        rec.points = []
+    connection.send_result(msg["id"], rec.status(with_points=msg["points"]))
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_LOCATE_TRACK, vol.Required("guess"): dict,
+    vol.Optional("max_acc", default=0.15): vol.Coerce(float), vol.Optional("keep"): [str],
+    vol.Optional("offset_m"): vol.Any(None, vol.Coerce(float)),
+})
+@websocket_api.async_response
+async def _ws_locate_track(hass: HomeAssistant, connection, msg) -> None:
+    """The head from the recorded track (X-marks). Read-only."""
+    rec = _recorder(hass)
+    keep = set(msg["keep"]) if msg.get("keep") else None
+    res = lmod.xmarks(rec.points, msg["guess"], max_acc=msg["max_acc"], keep=keep, offset_m=msg.get("offset_m"))
+    res["status"] = rec.status()
+    connection.send_result(msg["id"], res)
+
+
 _DOMAINS = {
+    "tracker": ("device_tracker", "sensor"),
     "mower": ("lawn_mower", "vacuum", "sensor", "binary_sensor", "input_select", "input_boolean", "switch", "device_tracker"),
     "weather": ("weather", "sensor"),
     "sensor": ("sensor", "binary_sensor", "input_boolean", "input_number", "input_select", "switch", "person",
@@ -645,6 +712,8 @@ async def _ws_find_entities(hass: HomeAssistant, connection, msg) -> None:
     for st in hass.states.async_all():
         if st.domain not in doms or st.entity_id.startswith(DOMAIN):
             continue
+        if msg["kind"] == "tracker" and not isinstance(st.attributes.get("latitude"), (int, float)):
+            continue
         name = str(st.attributes.get("friendly_name") or "")
         if q and q not in st.entity_id.lower() and q not in name.lower():
             continue
@@ -673,5 +742,6 @@ def async_register_ws(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _ws_check_manual)
     websocket_api.async_register_command(hass, _ws_set_zone_pref)
     for cmd in (_ws_get_conditions, _ws_save_conditions, _ws_load_pack, _ws_export_conditions,
-                _ws_import_conditions, _ws_check_rule, _ws_find_entities):
+                _ws_import_conditions, _ws_check_rule, _ws_find_entities,
+                _ws_locate_tape, _ws_track, _ws_locate_track):
         websocket_api.async_register_command(hass, cmd)

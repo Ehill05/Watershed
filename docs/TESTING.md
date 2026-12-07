@@ -108,6 +108,16 @@ the controller wasn't changed.
       tab afterwards.
 - [ ] Remove the test window afterwards.
 
+### Locating heads
+- [ ] Map editor → Heads → Reference points: click two or three fixed points (house
+      corners). Select a head → Locate… → Tape measure: enter distances; the sketch
+      shows the circles meeting and Move head here moves it.
+- [ ] Enter the distances between the reference points; a deliberately wrong head
+      reading (add a foot) now shows a warning.
+- [ ] Yarbo X-marks (needs the Yarbo integration): pick its device_tracker, Start
+      recording, drive an X across a head both ways in the Yarbo app, Work it out.
+      Expect "Good" and passes meeting within an inch or two.
+
 ### Conditions (dry run)
 - [ ] Conditions tab → Load standard weather rules: pick your weather entity (and a
       rain gauge if you have one). The rules show live readings in °F, in and mph.
