@@ -114,9 +114,11 @@ the controller wasn't changed.
       shows the circles meeting and Move head here moves it.
 - [ ] Enter the distances between the reference points; a deliberately wrong head
       reading (add a foot) now shows a warning.
-- [ ] Yarbo X-marks (needs the Yarbo integration): pick its device_tracker, Start
-      recording, drive an X across a head both ways in the Yarbo app, Work it out.
-      Expect "Good" and passes meeting within an inch or two.
+- [ ] RTK mower or receiver: pick its position entity (for a Yarbo, its
+      device_tracker), Start recording, drive an X across a head both ways in the
+      mower's app, Work it out. Expect "Good" and passes meeting within an inch or two.
+- [ ] Handheld receiver (if you build one): hold it still on a head for 20 s; the
+      result says "held still".
 
 ### Conditions (dry run)
 - [ ] Conditions tab → Load standard weather rules: pick your weather entity (and a

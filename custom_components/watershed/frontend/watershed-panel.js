@@ -1474,7 +1474,7 @@ class WatershedPanel extends HTMLElement {
     const side = s ? `<div style="font-weight:700">${this._esc(s.name)}</div><div class="sub" style="margin-top:2px">${tag(s) === "number" ? "Number" : "State"}${s.unit ? " · unit " + this._esc(s.unit) : ""} · now ${this._esc(s.state)}</div>
         <div class="lbl">Tests that fit</div><ul class="fit">${this._fitTests(s).map((t) => `<li>${this._esc(t)}</li>`).join("")}</ul>
         <button class="xbtn go" data-use style="margin-top:14px;width:100%">Use this entity</button>` : `<div class="sub">Pick an entity on the left.</div>`;
-    const title = { sensor: "Add sensor", mower: "Pick the mower", weather: "Pick a weather entity", tracker: "Pick the Yarbo's position entity" }[p.kind];
+    const title = { sensor: "Add sensor", mower: "Pick the mower", weather: "Pick a weather entity", tracker: "Pick the RTK mower or receiver" }[p.kind];
     const m = this._modal("cpick", `<div class="sheet" style="width:min(820px,100%)" role="dialog" aria-label="${title}">
       <div style="display:flex;justify-content:space-between;align-items:flex-start"><div><div style="font-size:18px;font-weight:700">${title}</div><div class="sub" style="margin-top:2px">Pick any Home Assistant entity. Watershed offers only the tests that fit it.</div></div><button class="xbtn ghost sm" data-x>✕</button></div>
       <input id="pkq" class="search" placeholder="Search by name or entity id" value="${this._esc(p.q)}" autocomplete="off">
@@ -1711,7 +1711,7 @@ class WatershedPanel extends HTMLElement {
     });
   }
 
-  /* ---------- locating heads precisely: tape measure from reference points, or Yarbo X-marks (locate.py) ---------- */
+  /* ---------- locating heads precisely: tape measure from reference points, or any RTK device (locate.py) ---------- */
   _refs() { if (!Array.isArray(this._map.refs)) this._map.refs = []; return this._map.refs; }
   _refTies() { if (!Array.isArray(this._map.refTies)) this._map.refTies = []; return this._map.refTies; }
   _nextRefName() {
@@ -1749,9 +1749,18 @@ class WatershedPanel extends HTMLElement {
     return r === 12 ? `${ft + 1} ft` : r ? `${ft} ft ${r} in` : `${ft} ft`;
   }
 
+  /* The RTK device used for locating: any entity with a position (any brand of mower,
+     or a handheld receiver). Older maps stored it as yarboEntity/yarboOffset. */
+  _rtk() {
+    if (!this._map.settings) this._map.settings = Object.assign({}, DEFAULT_SETTINGS);
+    const st = this._map.settings;
+    if (st.yarboEntity && !st.rtkEntity) { st.rtkEntity = st.yarboEntity; delete st.yarboEntity; }
+    if (st.yarboOffset != null && st.rtkEntity) { st.rtkOffsets = Object.assign({}, st.rtkOffsets, { [st.rtkEntity]: st.yarboOffset }); delete st.yarboOffset; }
+    return { entity: st.rtkEntity || null, fix: st.rtkFixEntity || null, offset: st.rtkEntity && st.rtkOffsets ? st.rtkOffsets[st.rtkEntity] ?? null : null };
+  }
   _openLocate(tab) {
     const h = this._selHeadObj(); if (!h) return;
-    this._loc = { head: h, tab: tab || (this._refs().length >= 2 ? "tape" : (this._settings().yarboEntity ? "yarbo" : "tape")), res: null, track: null, trackRes: null, keep: null, guess: { lat: h.lat, lng: h.lng } };
+    this._loc = { head: h, tab: tab || (this._refs().length >= 2 ? "tape" : (this._rtk().entity ? "yarbo" : "tape")), res: null, track: null, trackRes: null, keep: null, guess: { lat: h.lat, lng: h.lng } };
     this._renderLocate();
     if (this._loc.tab === "tape") this._tapeSolve(); else this._trackPoll(true);
   }
@@ -1759,14 +1768,14 @@ class WatershedPanel extends HTMLElement {
   _renderLocate() {
     const s = this._loc; if (!s) return;
     const h = s.head, title = h.zone != null ? `Locate head ${h.zone} · ${this._esc(this._zoneMeta(h.zone).name)}` : "Locate this head";
-    const tabs = `<div class="xseg" style="margin-top:12px"><button data-ltab="tape" class="${s.tab === "tape" ? "on" : ""}">Tape measure</button><button data-ltab="yarbo" class="${s.tab === "yarbo" ? "on" : ""}">Yarbo X-marks</button></div>`;
-    const body = s.tab === "tape" ? this._tapeBody() : this._yarboBody();
+    const tabs = `<div class="xseg" style="margin-top:12px"><button data-ltab="tape" class="${s.tab === "tape" ? "on" : ""}">Tape measure</button><button data-ltab="yarbo" class="${s.tab === "yarbo" ? "on" : ""}">RTK mower or receiver</button></div>`;
+    const body = s.tab === "tape" ? this._tapeBody() : this._rtkBody();
     const m = this._modal("cloc", `<div class="sheet" style="width:min(860px,100%)" role="dialog" aria-label="${title}">
       <div style="display:flex;justify-content:space-between;align-items:flex-start"><div><div style="font-size:18px;font-weight:700">${title}</div>
-        <div class="sub" style="margin-top:2px">${h.located ? `Last located by ${h.located.method === "tape" ? "tape measure" : "Yarbo"} on ${this._esc(String(h.located.at).slice(0, 10))}.` : "Placed by hand on the map so far."}</div></div><button class="xbtn ghost sm" data-x>✕</button></div>
+        <div class="sub" style="margin-top:2px">${h.located ? `Last located by ${h.located.method === "tape" ? "tape measure" : "RTK"} on ${this._esc(String(h.located.at).slice(0, 10))}.` : "Placed by hand on the map so far."}</div></div><button class="xbtn ghost sm" data-x>✕</button></div>
       ${tabs}<div class="lgrid">${body}</div></div>`, () => this._closeLocate());
     m.querySelectorAll("[data-ltab]").forEach((b) => b.addEventListener("click", () => { s.tab = b.dataset.ltab; this._renderLocate(); if (s.tab === "tape") this._tapeSolve(); else this._trackPoll(true); }));
-    if (s.tab === "tape") this._wireTape(m); else this._wireYarbo(m);
+    if (s.tab === "tape") this._wireTape(m); else this._wireRtk(m);
   }
   _locApply(ll, meta) {
     const s = this._loc, h = s.head;
@@ -1864,33 +1873,37 @@ class WatershedPanel extends HTMLElement {
   _refreshLocate() {
     const s = this._loc; if (!s) return;
     const m = this.shadowRoot.getElementById("cloc"); if (!m) return;
-    const tmp = document.createElement("div"); tmp.innerHTML = s.tab === "tape" ? this._tapeBody() : this._yarboBody();
+    const tmp = document.createElement("div"); tmp.innerHTML = s.tab === "tape" ? this._tapeBody() : this._rtkBody();
     const grid = m.querySelector(".lgrid"); if (!grid || grid.children.length < 2 || tmp.children.length < 2) { this._renderLocate(); return; }
     const right = tmp.children[1];
     grid.replaceChild(right, grid.children[1]);
-    if (s.tab === "tape") this._wireTape(right, true); else this._wireYarbo(right, true);
+    if (s.tab === "tape") this._wireTape(right, true); else this._wireRtk(right, true);
   }
 
-  /* --- Yarbo X-marks --- */
-  _yarboBody() {
-    const s = this._loc, set = this._settings(), st = s.track || {}, r = s.trackRes;
+  /* --- RTK device: drive-over X-marks or stand-on averaging (any brand) --- */
+  _rtkBody() {
+    const s = this._loc, rtk = this._rtk(), st = s.track || {}, r = s.trackRes;
     const rec = st.recording;
     const fixes = Object.entries(st.fix_values || {});
-    const keep = s.keep || new Set(fixes.filter(([v]) => /^(4|fix(ed)?|rtk[_ ]?fix(ed)?)$/i.test(v)).map(([v]) => v));
+    const keep = s.keep || new Set(fixes.filter(([v]) => /^(4|fix(ed)?|rtk[_ ]?fix(ed)?|rtk fixed)$/i.test(v)).map(([v]) => v));
     if (!s.keep && keep.size) s.keep = keep;
-    const left = `<div><div class="lbl">Yarbo position entity</div>
-        <div class="ent"><span class="t">tracker</span><div style="flex:1;min-width:0"><b>${this._esc(set.yarboEntity ? this._entName(set.yarboEntity) : "None picked")}</b> <span class="sub">${this._esc(set.yarboEntity || "")}</span></div><button class="xbtn ghost sm" data-ypick>${set.yarboEntity ? "Change" : "Pick"}</button></div>
+    const left = `<div><div class="lbl">Position entity</div>
+        <div class="ent"><span class="t">RTK</span><div style="flex:1;min-width:0"><b>${this._esc(rtk.entity ? this._entName(rtk.entity) : "None picked")}</b> <span class="sub">${this._esc(rtk.entity || "")}</span></div><button class="xbtn ghost sm" data-ypick>${rtk.entity ? "Change" : "Pick"}</button></div>
+        <div class="sub" style="margin-top:6px">Any entity Home Assistant has a latitude and longitude for: an RTK mower's tracker (Yarbo or any other brand), or a handheld RTK receiver reporting to Home Assistant.</div>
         <div class="lsteps"><ol>
-          <li>Press <b>Start recording</b>. Home Assistant keeps recording while you switch to the Yarbo app.</li>
-          <li>Drive the Yarbo slowly across the head with the head under the middle of the robot. Turn round and come back along the same line.</li>
-          <li>Do the same again at about 90°. A third crossing (a ✱) makes it tighter.</li>
+          <li>Press <b>Start recording</b>. Home Assistant keeps recording while you switch to the mower's app.</li>
+          <li><b>Mower:</b> drive it slowly across the head with the head under the middle of the robot, turn round and come back along the same line, then do the same again at about 90°. A third crossing (a ✱) makes it tighter.<br>
+            <b>Handheld receiver:</b> hold the antenna still on the head for 20 seconds.</li>
           <li>Come back and press <b>Work it out</b>.</li></ol></div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">${rec ? `<button class="xbtn stop" data-ystop>Stop recording</button>` : `<button class="xbtn run" data-ystart ${set.yarboEntity ? "" : "disabled"}>${st.count ? "Record again" : "Start recording"}</button>`}
-          <button class="xbtn go" data-ysolve ${st.count > 10 ? "" : "disabled"}>Work it out</button></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">${rec ? `<button class="xbtn stop" data-ystop>Stop recording</button>` : `<button class="xbtn run" data-ystart ${rtk.entity ? "" : "disabled"}>${st.count ? "Record again" : "Start recording"}</button>`}
+          <button class="xbtn go" data-ysolve ${st.count > 5 ? "" : "disabled"}>Work it out</button></div>
         <div class="sub" style="margin-top:8px">${rec ? `Recording · ${st.count} points · ${st.seconds}s` : st.count ? `${st.count} points recorded (${st.seconds}s)` : "Nothing recorded yet."}${st.count && !st.has_accuracy ? " · the entity reports no accuracy, so every point is used" : ""}</div>
         ${fixes.length ? `<div class="lbl">Use points where ${this._esc(st.fix_attribute)} is</div><span class="zchips">${fixes.map(([v, n]) => `<button class="${keep.has(v) ? "on" : ""}" data-yfix="${this._esc(v)}">${this._esc(v)} · ${n}</button>`).join("")}</span>
-          <div class="sub" style="margin-top:4px">Keep only RTK-fixed points (usually 4 or "fixed"; 5 is float).</div>` : ""}
-        ${set.yarboOffset != null ? `<div class="sub" style="margin-top:10px">Antenna offset learned: ${this._fmtLen(set.yarboOffset)} ${set.yarboOffset >= 0 ? "left" : "right"} of centre (used for passes driven one way only).</div>` : ""}</div>`;
+          <div class="sub" style="margin-top:4px">Keep only RTK-fixed points (often 4 or "fixed"; 5 or "float" is not).</div>` : ""}
+        <div class="lbl">RTK status entity <span class="sub" style="font-weight:400">(optional)</span></div>
+        <div class="ent"><div style="flex:1;min-width:0">${rtk.fix ? `<b>${this._esc(this._entName(rtk.fix))}</b> <span class="sub">${this._esc(rtk.fix)}</span>` : `<span class="sub">${st.fix_attribute ? "Not needed: the position entity reports its own fix." : "Pick one if your device reports RTK fix as a separate sensor."}</span>`}</div>
+          ${rtk.fix ? `<button class="xbtn ghost sm" data-yfixclr>Clear</button>` : ""}<button class="xbtn ghost sm" data-yfixpick>${rtk.fix ? "Change" : "Pick"}</button></div>
+        ${rtk.offset != null ? `<div class="sub" style="margin-top:10px">Antenna offset learned for this device: ${this._fmtLen(rtk.offset)} ${rtk.offset >= 0 ? "left" : "right"} of centre (used for lines driven one way only).</div>` : ""}</div>`;
     let right = `<div class="sub">The sketch appears here after <b>Work it out</b>.</div>`;
     if (r) {
       const sk = [{ kind: "track", pts: r.track_local || [] }];
@@ -1898,27 +1911,31 @@ class WatershedPanel extends HTMLElement {
       sk.push({ kind: "old", c: [0, 0] });
       if (r.ok) sk.push({ kind: "new", c: r.local });
       const q = { good: ["#5fd0a8", "Good"], fair: ["#e6b450", "Fair"], poor: ["#ff8fa3", "Poor: drive the passes again"] }[r.quality] || ["#8a96a0", ""];
-      right = `${this._locSvg(sk)}${r.ok ? `<div class="lres"><div><b style="color:${q[0]}">${q[1]}</b> · passes meet within ${this._fmtLen(r.spread_m)}</div>
-          <div class="sub">${r.lines} crossing line${r.lines === 1 ? "" : "s"} from ${r.passes} passes · ${this._fmtLen(r.moved_m)} from where it is on the map now${r.dropped ? ` · ${r.dropped} points left out` : ""}</div>
-          ${r.all_both_ways ? "" : `<div class="sub" style="margin-top:6px">Some lines were driven one way only (dashed)${set.yarboOffset != null ? "; corrected with the learned antenna offset" : ", so the antenna's offset from the robot's centre isn't cancelled. Drive each line both ways for the best result"}.</div>`}
+      right = `${this._locSvg(sk)}${r.ok ? `<div class="lres"><div><b style="color:${q[0]}">${q[1]}</b> · ${r.mode === "stand" ? `held still, points within ${this._fmtLen(r.spread_m)}` : `passes meet within ${this._fmtLen(r.spread_m)}`}</div>
+          <div class="sub">${r.mode === "stand" ? `${r.points} points averaged · ` : `${r.lines} crossing line${r.lines === 1 ? "" : "s"} from ${r.passes} passes · `}${this._fmtLen(r.moved_m)} from where it is on the map now${r.dropped ? ` · ${r.dropped} points left out` : ""}</div>
+          ${r.mode === "stand" || r.all_both_ways ? "" : `<div class="sub" style="margin-top:6px">Some lines were driven one way only (dashed)${rtk.offset != null ? "; corrected with the learned antenna offset" : ", so the antenna's offset from the robot's centre isn't cancelled. Drive each line both ways for the best result"}.</div>`}
           ${r.antenna_offset_m != null ? `<div class="sub" style="margin-top:6px">Antenna measured ${this._fmtLen(r.antenna_offset_m)} ${r.antenna_offset_m >= 0 ? "left" : "right"} of centre.</div>` : ""}</div>`
         : `<div class="warn" style="margin-top:8px">${this._esc(r.error)}</div>`}
         <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px"><button class="xbtn" data-x2>Cancel</button><button class="xbtn go" data-yapply ${r.ok && r.quality !== "poor" ? "" : "disabled"}>Move head here</button></div>`;
     }
     return left + `<div>${right}</div>`;
   }
-  _wireYarbo(m, rightOnly) {
+  _wireRtk(m, rightOnly) {
+    this._rtk();
     const s = this._loc, set = this._map.settings;
     const on = (sel, fn) => { const b = m.querySelector(sel); if (b) b.addEventListener("click", fn); };
     on("[data-x2]", () => this._closeLocate());
     on("[data-yapply]", () => {
       const r = s.trackRes;
-      if (r.antenna_offset_m != null && r.all_both_ways) set.yarboOffset = r.antenna_offset_m;
-      this._locApply(r.head, { method: "yarbo", spread_m: r.spread_m });
+      if (r.antenna_offset_m != null && r.all_both_ways && set.rtkEntity) set.rtkOffsets = Object.assign({}, set.rtkOffsets, { [set.rtkEntity]: r.antenna_offset_m });
+      this._locApply(r.head, { method: "rtk", mode: r.mode, device: set.rtkEntity, spread_m: r.spread_m });
     });
     if (rightOnly) return;
     on("[data-ypick]", () => { this._modal("cloc", null); const back = () => { this._renderLocate(); this._trackPoll(true); };
-      this._openPicker("tracker", (e) => { set.yarboEntity = e.entity_id; this._dirty = true; this._saveMap(); back(); }, back); });
+      this._openPicker("tracker", (e) => { set.rtkEntity = e.entity_id; this._dirty = true; this._saveMap(); back(); }, back); });
+    on("[data-yfixpick]", () => { this._modal("cloc", null); const back = () => { this._renderLocate(); this._trackPoll(true); };
+      this._openPicker("sensor", (e) => { set.rtkFixEntity = e.entity_id; this._dirty = true; this._saveMap(); back(); }, back); });
+    on("[data-yfixclr]", () => { delete set.rtkFixEntity; this._dirty = true; this._saveMap(); this._renderLocate(); });
     on("[data-ystart]", async () => { s.trackRes = null; await this._trackCmd("start"); });
     on("[data-ystop]", () => this._trackCmd("stop"));
     on("[data-ysolve]", () => this._trackSolve());
@@ -1926,7 +1943,8 @@ class WatershedPanel extends HTMLElement {
   }
   async _trackCmd(action) {
     const s = this._loc; if (!s) return;
-    try { s.track = await this._cws("track", { action, entity: this._settings().yarboEntity }); }
+    const rtk = this._rtk();
+    try { s.track = await this._cws("track", Object.assign({ action, entity: rtk.entity }, rtk.fix ? { fix_entity: rtk.fix } : {})); }
     catch (e) { alert(e && e.code === "unauthorized" ? "Only Home Assistant admins can record a track." : this._wsErr(e)); }
     this._renderLocate(); this._trackPoll();
   }
@@ -1944,7 +1962,7 @@ class WatershedPanel extends HTMLElement {
   }
   async _trackSolve() {
     const s = this._loc; if (!s) return;
-    const off = this._settings().yarboOffset;
+    const off = this._rtk().offset;
     try { s.trackRes = await this._cws("locate_track", Object.assign({ guess: s.guess }, s.keep && s.keep.size ? { keep: [...s.keep] } : {}, off != null ? { offset_m: off } : {})); }
     catch (e) { s.trackRes = { ok: false, error: this._wsErr(e) }; }
     this._renderLocate();
@@ -3227,7 +3245,7 @@ class WatershedPanel extends HTMLElement {
       }
       const ht = (k, l) => `<button data-ht="${k}" class="${this._headTool === k ? "on" : ""}">${l}</button>`;
       row2 = `<span class="seg">${ht("place", "Place")}${ht("move", "Select / move")}${ht("orient", "Orient")}${ht("refs", "Reference points")}</span>
-        <button id="locate" ${sh ? "" : "disabled"} title="pin this head down precisely: tape measure from reference points, or drive the Yarbo across it">Locate…</button>
+        <button id="locate" ${sh ? "" : "disabled"} title="pin this head down precisely: tape measure from reference points, or an RTK mower or handheld receiver">Locate…</button>
         <span class="lbl">Zone</span><select id="assign" ${sh ? "" : "disabled"}>${aopts}</select>
         <button id="delhead" ${sh ? "" : "disabled"} title="remove the selected head (or press Delete)">Delete head</button>
         ${this._headTool === "orient" ? `<button id="flipdir" ${this._ctrlShape(sh) ? "" : "disabled"}>${sh && sh.reverse ? "Sweep: reversed" : "Sweep: normal"}</button>

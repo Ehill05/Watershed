@@ -610,7 +610,7 @@ async def _ws_check_rule(hass: HomeAssistant, connection, msg) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Locating heads: tape measure and Yarbo X-marks (locate.py, tracker.py)
+# Locating heads: tape measure, or any RTK device (locate.py, tracker.py)
 # --------------------------------------------------------------------------- #
 @websocket_api.websocket_command({
     vol.Required("type"): WS_LOCATE_TAPE, vol.Required("refs"): list, vol.Optional("ties", default=[]): list,
@@ -637,7 +637,8 @@ def _recorder(hass) -> TrackRecorder:
 @websocket_api.require_admin
 @websocket_api.websocket_command({
     vol.Required("type"): WS_TRACK, vol.Required("action"): vol.In(["start", "stop", "status", "clear"]),
-    vol.Optional("entity"): str, vol.Optional("points", default=False): bool,
+    vol.Optional("entity"): str, vol.Optional("fix_entity"): vol.Any(None, str),
+    vol.Optional("points", default=False): bool,
 })
 @websocket_api.async_response
 async def _ws_track(hass: HomeAssistant, connection, msg) -> None:
@@ -649,7 +650,7 @@ async def _ws_track(hass: HomeAssistant, connection, msg) -> None:
         if st is None or not isinstance(st.attributes.get("latitude"), (int, float)):
             connection.send_error(msg["id"], "no_position", "That entity doesn't report a latitude and longitude.")
             return
-        rec.start(ent)
+        rec.start(ent, msg.get("fix_entity"))
     elif msg["action"] == "stop":
         rec.stop()
     elif msg["action"] == "clear":
@@ -674,7 +675,7 @@ async def _ws_locate_track(hass: HomeAssistant, connection, msg) -> None:
 
 
 _DOMAINS = {
-    "tracker": ("device_tracker", "sensor"),
+    "tracker": (),   # any domain, as long as it reports a position (see below)
     "mower": ("lawn_mower", "vacuum", "sensor", "binary_sensor", "input_select", "input_boolean", "switch", "device_tracker"),
     "weather": ("weather", "sensor"),
     "sensor": ("sensor", "binary_sensor", "input_boolean", "input_number", "input_select", "switch", "person",
@@ -710,7 +711,7 @@ async def _ws_find_entities(hass: HomeAssistant, connection, msg) -> None:
     doms = _DOMAINS[msg["kind"]]
     out = []
     for st in hass.states.async_all():
-        if st.domain not in doms or st.entity_id.startswith(DOMAIN):
+        if (doms and st.domain not in doms) or st.entity_id.startswith(DOMAIN):
             continue
         if msg["kind"] == "tracker" and not isinstance(st.attributes.get("latitude"), (int, float)):
             continue
@@ -718,7 +719,7 @@ async def _ws_find_entities(hass: HomeAssistant, connection, msg) -> None:
         if q and q not in st.entity_id.lower() and q not in name.lower():
             continue
         out.append(info(st))
-    out.sort(key=lambda e: (e["domain"] != doms[0], e["name"].lower()))
+    out.sort(key=lambda e: ((e["domain"] != doms[0]) if doms else (e["domain"] != "device_tracker"), e["name"].lower()))
     connection.send_result(msg["id"], {"entities": out[:60]})
 
 

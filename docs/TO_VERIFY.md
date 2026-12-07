@@ -150,10 +150,12 @@ Controller facts from `/system/info` (useful, non-sensitive):
 - Tape: with three reference points and the distances between them entered, the
   "Readings agree to within" figure should stay under an inch or two. A bigger
   figure means one reading is off.
-- Yarbo: which attribute the Yarbo integration uses for RTK fix (Watershed picks
-  any attribute named like "fix" or "rtk") and which value means fixed. Check the
-  chips under "Use points where ... is" after a recording.
-- Yarbo: whether the device_tracker updates often enough (about 1-2 per second is
-  expected while the Yarbo app is open) and whether it reports gps_accuracy.
+- RTK devices: which attribute an integration uses for RTK fix (Watershed looks for
+  names containing fix, rtk, quality or solution, or you pick a separate status
+  sensor) and which value means fixed. Check the chips under "Use points where ...
+  is" after a recording. Yarbo is the first one to check.
+- How often the position updates (a Yarbo is expected to report about 1-2 times a
+  second while its app is open) and whether it reports an accuracy attribute
+  (gps_accuracy, accuracy, horizontal_accuracy and similar are read).
 - The learned antenna offset should come out the same (within an inch) on
   different heads.

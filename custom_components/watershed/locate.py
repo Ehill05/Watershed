@@ -1,4 +1,4 @@
-"""Locating sprinkler heads precisely: tape-measure trilateration and Yarbo X-marks.
+"""Locating sprinkler heads precisely: tape-measure trilateration and RTK X-marks.
 
 Pure math, no Home Assistant, so it can be unit-tested (test_locate.py). Positions
 come in as lat/lng and are worked in a local flat frame in metres (east, north)
@@ -13,13 +13,15 @@ Tape measure
     With two reference points the head has two mirror-image answers; the one
     nearer where the head was placed wins, and the other is reported.
 
-Yarbo X-marks
-    The mower is driven across the head several times in different directions.
-    Its RTK track is split into straight passes, a line is fitted to each, and the
+RTK device (any mower or receiver Home Assistant reports a position for)
+    Drive-over: the mower is driven across the head several times in different
+    directions. Its RTK track is split into straight passes, a line is fitted to each, and the
     head is the point closest to all the lines. Passes along the same line in
     opposite directions are averaged, which cancels the antenna sitting off the
     robot's centreline; that offset is measured and reported so passes driven one
     way only can be corrected with it later.
+    Stand-on: a handheld receiver (or a mower parked with its antenna over the
+    head) is held still; the fixed points are averaged.
 """
 
 from __future__ import annotations
@@ -219,7 +221,7 @@ def tape_locate(refs: list[dict], ties: list[dict], head: dict, distances: dict)
 
 
 # --------------------------------------------------------------------------- #
-# Yarbo X-marks
+# RTK device: drive-over X-marks, or stand-on averaging
 # --------------------------------------------------------------------------- #
 def _fit_line(pts: list[tuple[float, float]]) -> tuple[float, float, float, float, float]:
     """PCA line: (cx, cy, ux, uy, rms perpendicular)."""
@@ -276,9 +278,25 @@ def _side(seg, cx, cy) -> float:
     return (seg["cx"] - cx) * -seg["uy"] + (seg["cy"] - cy) * seg["ux"]
 
 
+def _stand_on(xy: list[tuple[float, float]]) -> tuple[float, float, float] | None:
+    """Average of a device held still: the median, then the mean of points near it.
+    None if the points wander more than a stationary receiver would."""
+    xs = sorted(p[0] for p in xy)
+    ys = sorted(p[1] for p in xy)
+    mx, my = xs[len(xs) // 2], ys[len(ys) // 2]
+    near = [p for p in xy if math.hypot(p[0] - mx, p[1] - my) <= 0.25]
+    if len(near) < 5 or len(near) < 0.8 * len(xy):
+        return None
+    cx = sum(p[0] for p in near) / len(near)
+    cy = sum(p[1] for p in near) / len(near)
+    rms = math.sqrt(sum((p[0] - cx) ** 2 + (p[1] - cy) ** 2 for p in near) / len(near))
+    return cx, cy, rms
+
+
 def xmarks(points: list[dict], guess: dict, *, max_acc: float = 0.15, keep: set | None = None,
            offset_m: float | None = None, near_m: float = 4.0) -> dict:
-    """The head from a Yarbo track driven across it.
+    """The head from an RTK device's track: passes driven across it (X-marks), or,
+    if the device was held still over it, the average of the points.
 
     points: [{lat, lng, acc?, fix?}] in time order. Points with acc > max_acc are
     dropped; if `keep` is given, only points whose fix value is in it are used.
@@ -374,9 +392,19 @@ def xmarks(points: list[dict], guess: dict, *, max_acc: float = 0.15, keep: set 
         sol = nearest(lines)
     base["passes"] = sum(ln["passes"] for ln in lines)
     base["lines"] = len(lines)
+    if (sol is None or not crosses(lines)) and len(use) >= 5:
+        st = _stand_on(use)
+        if st:
+            hx, hy, spread = st
+            base.update(ok=True, mode="stand", head=f.ll(hx, hy), moved_m=round(math.hypot(hx, hy), 3),
+                        spread_m=round(spread, 3), all_both_ways=True, antenna_offset_m=None, lines_local=[],
+                        local=[round(hx, 3), round(hy, 3)],
+                        quality=("good" if spread <= 0.03 else "fair" if spread <= 0.08 else "poor"))
+            return base
     if sol is None or not crosses(lines):
-        base.update(ok=False, error=("Not enough crossing passes yet. Drive across the head, turn round and come back "
-                                     "the same way, then do the same at a different angle (90° is best)."))
+        base.update(ok=False, error=("Not enough crossing passes yet, and the device wasn't held still either. Drive across "
+                                     "the head, turn round and come back the same way, then do the same at a different angle "
+                                     "(90° is best). Or hold a handheld receiver still on the head for 20 seconds."))
         return base
     hx, hy = sol
     res = [abs((hx - ln["cx"]) * -ln["uy"] + (hy - ln["cy"]) * ln["ux"]) for ln in lines]
@@ -384,7 +412,7 @@ def xmarks(points: list[dict], guess: dict, *, max_acc: float = 0.15, keep: set 
     # signed: + means the antenna is left of the robot's centreline
     off = sum(offsets) / len(offsets) if offsets else None
     base.update(
-        ok=True, head=f.ll(hx, hy), moved_m=round(math.hypot(hx, hy), 3), spread_m=round(spread, 3),
+        ok=True, mode="drive", head=f.ll(hx, hy), moved_m=round(math.hypot(hx, hy), 3), spread_m=round(spread, 3),
         all_both_ways=all(ln["both_ways"] for ln in lines),
         antenna_offset_m=(round(off, 3) if off is not None else None),
         lines_local=[{"c": [round(ln["cx"], 3), round(ln["cy"], 3)], "u": [round(ln["ux"], 4), round(ln["uy"], 4)],

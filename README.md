@@ -66,10 +66,11 @@ and a Stop all button, plus a Held chip when a condition is holding watering.
   May 1 to Sep 30); outside it your own plan runs. A preview shows what each level
   does to this week's plan. Tiers export and import as files (your address setting is never exported).
 - **Locate heads precisely** (Map editor, Heads, Locate…): either tape-measure from
-  two or three reference points you mark on the map (house corners, a post), or drive
-  a Yarbo across the head in an X and let Watershed work out where its RTK passes
-  cross. Recording runs in Home Assistant, so it keeps going while you're in the
-  Yarbo app; it only reads the position Home Assistant already has.
+  two or three reference points you mark on the map (house corners, a post), or use
+  any RTK device Home Assistant knows the position of: drive an RTK mower (Yarbo or
+  any other brand) across the head in an X, or hold a handheld RTK receiver still on
+  it. Recording runs in Home Assistant, so it keeps going while you're in the
+  mower's own app; Watershed only reads the position Home Assistant already has.
 - **Conditions**: link what Home Assistant already knows to how Watershed waters, with
   no automations or scripts. Three sections, **Mower**, **Weather** and **Sensors**,
   plus **Add sensor** for any entity (a moisture probe, a door, a presence sensor).
