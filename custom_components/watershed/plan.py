@@ -24,7 +24,7 @@ Ledger shape (persisted; reset when the period key changes):
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from . import scheduler, windows
 
@@ -103,6 +103,12 @@ def validate(cfg: dict) -> dict:
             "pass_seconds": max(0.0, float(z.get("pass_seconds", 0) or 0)),
             "priority": int(z.get("priority", 0) or 0),
         }
+    try:
+        mpd = int(cfg.get("max_passes_per_day") or 0)
+    except (TypeError, ValueError):
+        mpd = 0
+    if mpd > 0:
+        clean["max_passes_per_day"] = mpd
     return clean
 
 
@@ -147,6 +153,35 @@ def _ordered_units(goals: list[scheduler.ZoneGoal]) -> list[tuple[int, float]]:
     return windows.expand_passes(order)
 
 
+def today_counts(ledger: dict | None, d: date) -> dict[int, int]:
+    """Passes already credited today, per zone (from the ledger's day counters)."""
+    out: dict[int, int] = {}
+    zones = (ledger or {}).get("zones", {}) if isinstance(ledger, dict) else {}
+    for zid, z in (zones or {}).items():
+        if isinstance(z, dict) and z.get("day") == d.isoformat():
+            try:
+                out[int(zid)] = int(z.get("day_count", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def cap_units(units: list[tuple[int, float]], cap: int | None,
+              already: dict[int, int] | None = None) -> tuple[list[tuple[int, float]], list[tuple[int, float]]]:
+    """Split units into (allowed today, held over) under a per-zone daily pass cap."""
+    if not cap:
+        return list(units), []
+    used = dict(already or {})
+    keep, hold = [], []
+    for u in units:
+        if used.get(u[0], 0) < cap:
+            used[u[0]] = used.get(u[0], 0) + 1
+            keep.append(u)
+        else:
+            hold.append(u)
+    return keep, hold
+
+
 # --------------------------------------------------------------------------- #
 # Preview (for the panel) and "what runs now" (for the runner)
 # --------------------------------------------------------------------------- #
@@ -162,7 +197,10 @@ def build_preview(cfg: dict, now: datetime, ledger: dict | None = None) -> dict:
     fc = scheduler.forecast(goals, capacity)
 
     today = windows.today_remaining_windows(now, allowed, daily)
-    assignments, leftover = windows.pack_windows(today, _ordered_units(goals))
+    units, held = cap_units(_ordered_units(goals), cfg.get("max_passes_per_day"),
+                            today_counts(ledger, now.date()))
+    assignments, leftover = windows.pack_windows(today, units)
+    leftover = leftover + held
 
     return {
         "period": period.value,
@@ -182,6 +220,51 @@ def build_preview(cfg: dict, now: datetime, ledger: dict | None = None) -> dict:
             "short_zones": fc.short_zones,
         },
     }
+
+
+def build_week(cfg: dict, now: datetime, ledger: dict | None = None,
+               effective=None) -> list[dict]:
+    """Projected runs for each day of the current Mon-Sun week.
+
+    Today is packed from `now` like build_preview; later days take whatever is
+    still owed, packed into each day's full windows. `effective(d)` returns the
+    plan config in force on date d (restriction tiers can change the days and
+    hours); default is `cfg` unchanged. Earlier days in the week are marked past.
+    Goals reset at period boundaries, so projection stops at the period's end.
+    """
+    eff = effective or (lambda d: cfg)
+    goals = zone_goals(cfg, ledger)
+    names = {z.zone: z.name for z in goals}
+    owed = _ordered_units(goals)
+    today = now.date()
+    p_end = windows.period_bounds(today, _period(cfg))[1]
+    week0 = today - timedelta(days=today.weekday())
+    out: list[dict] = []
+    for i in range(7):
+        d = week0 + timedelta(days=i)
+        c = eff(d)
+        allowed = parse_allowed(c)
+        daily = parse_windows(c)
+        day = {"date": d.isoformat(), "past": d < today, "allowed": allowed.allows(d) and bool(daily),
+               "windows": [{"start": f"{w.start_min // 60:02d}:{w.start_min % 60:02d}",
+                            "end": f"{w.end_min // 60:02d}:{w.end_min % 60:02d}"} for w in daily],
+               "runs": []}
+        if d < today or d > p_end or not day["allowed"]:
+            out.append(day)
+            continue
+        if d == today:
+            wins = windows.today_remaining_windows(now, allowed, daily)
+            already = today_counts(ledger, d)
+        else:
+            wins = [w.on(d) for w in sorted(daily, key=lambda x: x.start_min)]
+            already = {}
+        units, held = cap_units(owed, c.get("max_passes_per_day"), already)
+        placed, left = windows.pack_windows(wins, units)
+        owed = left + held
+        day["runs"] = [{"zone": a.zone, "name": names.get(a.zone, ""),
+                        "start": a.start.isoformat(timespec="minutes"), "seconds": a.seconds} for a in placed]
+        out.append(day)
+    return out
 
 
 def due_now(cfg: dict, now: datetime, ledger: dict | None = None,

@@ -18,16 +18,40 @@ from homeassistant.util import dt as dt_util
 
 from .backup import async_load_master, summarize
 from .const import (
-    DOMAIN, WS_BACKUP_DOWNLOAD, WS_BACKUP_SUMMARY, WS_CONTROL_STATUS,
-    WS_GET_DATA, WS_GET_MAP, WS_GET_SCHEDULE, WS_RUN_ZONE, WS_SAVE_MAP,
-    WS_SAVE_SCHEDULE, WS_SCHEDULE_PREVIEW, WS_STOP,
+    DOMAIN, WS_BACKUP_DOWNLOAD, WS_BACKUP_SUMMARY, WS_CHECK_MANUAL, WS_CONTROL_STATUS,
+    WS_GET_DATA, WS_GET_MAP, WS_GET_RESTRICTIONS, WS_GET_SCHEDULE, WS_RESTRICTIONS_PREVIEW,
+    WS_RUN_ZONE, WS_SAVE_MAP, WS_SAVE_RESTRICTIONS, WS_SAVE_SCHEDULE, WS_SCHEDULE_PREVIEW,
+    WS_SCHEDULE_WEEK, WS_SET_TIER, WS_STOP,
 )
 from .control import WatershedControlError
 from . import plan as planmod
+from . import restrictions as rmod
 from .storage import (
     async_load_ledger, async_load_map, async_load_schedule,
-    async_save_map, async_save_schedule,
+    async_save_map, async_save_restrictions, async_save_schedule,
 )
+
+
+def _now():
+    # Naive local time: the plan/windows/restrictions layers work in local wall-clock.
+    return dt_util.now().replace(tzinfo=None)
+
+
+def _program(coordinator) -> dict:
+    return getattr(coordinator, "restrictions", None) or rmod.validate(rmod.EMPTY_PROGRAM)
+
+
+async def _plan_ctx(hass, coordinator):
+    saved = await async_load_schedule(hass, coordinator.controller_id)
+    cfg = planmod.validate(saved) if saved else dict(planmod.DEFAULT_SCHEDULE)
+    ledger = await async_load_ledger(hass, coordinator.controller_id)
+    return cfg, ledger
+
+
+def _active_run(coordinator) -> dict | None:
+    runner = getattr(coordinator, "runner", None)
+    cur = getattr(runner, "current", None) if runner else None
+    return dict(cur) if cur else None
 
 
 def _first_coordinator(hass: HomeAssistant):
@@ -53,6 +77,8 @@ def _snapshot(coordinator) -> dict:
         "running": data.dashboard.is_running,
         "run_log": coordinator.run_log.summary() if getattr(coordinator, "run_log", None) else {"zones": {}, "active": {}},
         "control": _control_status(coordinator),
+        "active_run": _active_run(coordinator),
+        "restrictions": rmod.status(_program(coordinator), _now()),
     }
 
 
@@ -133,13 +159,31 @@ async def _ws_control_status(hass: HomeAssistant, connection, msg) -> None:
     connection.send_result(msg["id"], _control_status(coordinator))
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_CHECK_MANUAL,
+    vol.Required("seconds"): vol.All(vol.Coerce(float), vol.Range(min=0, max=4 * 3600)),
+})
+@websocket_api.async_response
+async def _ws_check_manual(hass: HomeAssistant, connection, msg) -> None:
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    connection.send_result(msg["id"], rmod.check_manual(_program(coordinator), _now(), msg["seconds"]))
+
+
 @websocket_api.require_admin
 @websocket_api.websocket_command({
     vol.Required("type"): WS_RUN_ZONE,
-    vol.Required("zone"): int,
+    vol.Required("zone"): vol.All(int, vol.Range(min=1, max=64)),
+    vol.Optional("seconds"): vol.All(vol.Coerce(float), vol.Range(min=10, max=4 * 3600)),
+    vol.Optional("passes", default=0): vol.All(int, vol.Range(min=0, max=20)),
+    vol.Optional("override", default=False): bool,
 })
 @websocket_api.async_response
 async def _ws_run_zone(hass: HomeAssistant, connection, msg) -> None:
+    """Run a zone. With `seconds`, runs for that long (and stops), counting `passes`
+    toward the plan; checks the active restriction tier first unless `override`."""
     coordinator = _first_coordinator(hass)
     if coordinator is None:
         connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
@@ -149,16 +193,31 @@ async def _ws_run_zone(hass: HomeAssistant, connection, msg) -> None:
         connection.send_error(msg["id"], "control_disabled",
                               "Watering control is off. Turn it on in the integration's options.")
         return
-    try:
-        desc = await control.async_head_descriptor(msg["zone"])
-        result = await control.async_run_zone(desc["term"], desc["id"])
-    except WatershedControlError as err:
-        connection.send_error(msg["id"], "control_error", str(err))
+    seconds = msg.get("seconds")
+    if seconds is None:
+        # Legacy: start the zone's stored routine and return (no timer).
+        try:
+            desc = await control.async_head_descriptor(msg["zone"])
+            result = await control.async_run_zone(desc["term"], desc["id"])
+        except WatershedControlError as err:
+            connection.send_error(msg["id"], "control_error", str(err))
+            return
+        connection.send_result(msg["id"], {
+            "zone": msg["zone"], "sent": result.sent, "accepted": result.accepted,
+            "status": result.status, "detail": result.detail,
+        })
         return
-    connection.send_result(msg["id"], {
-        "zone": msg["zone"], "sent": result.sent, "accepted": result.accepted,
-        "status": result.status, "detail": result.detail,
-    })
+    chk = rmod.check_manual(_program(coordinator), _now(), seconds)
+    if not chk["allowed"] and not msg["override"]:
+        connection.send_error(msg["id"], "restricted", chk["reason"])
+        return
+    runner = getattr(coordinator, "runner", None)
+    if runner is None or not runner.claim():
+        connection.send_error(msg["id"], "busy", "Something is already watering. Stop it first.")
+        return
+    hass.async_create_task(runner.async_run_manual(msg["zone"], seconds, msg["passes"], _now(), claimed=True))
+    connection.send_result(msg["id"], {"zone": msg["zone"], "started": True, "seconds": seconds,
+                                       "dry_run": control.dry_run, "overrode": not chk["allowed"]})
 
 
 @websocket_api.require_admin
@@ -174,6 +233,9 @@ async def _ws_stop(hass: HomeAssistant, connection, msg) -> None:
         connection.send_error(msg["id"], "control_disabled",
                               "Watering control is off. Turn it on in the integration's options.")
         return
+    runner = getattr(coordinator, "runner", None)
+    if runner is not None:
+        runner.request_stop()          # ends a timed run; the executor then stops the head
     try:
         result = await control.async_stop()
     except WatershedControlError as err:
@@ -220,12 +282,122 @@ async def _ws_schedule_preview(hass: HomeAssistant, connection, msg) -> None:
     if coordinator is None:
         connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
         return
-    saved = await async_load_schedule(hass, coordinator.controller_id)
-    cfg = planmod.validate(saved) if saved else dict(planmod.DEFAULT_SCHEDULE)
-    ledger = await async_load_ledger(hass, coordinator.controller_id)
-    # Naive local time: the plan/windows layer works in local wall-clock.
-    preview = planmod.build_preview(cfg, dt_util.now().replace(tzinfo=None), ledger)
+    cfg, ledger = await _plan_ctx(hass, coordinator)
+    now = _now()
+    eff, tier = rmod.effective_schedule(cfg, _program(coordinator), now.date())
+    preview = planmod.build_preview(eff, now, ledger)
+    preview["tier"] = tier["name"] if tier else None
     connection.send_result(msg["id"], preview)
+
+
+def _week_payload(cfg: dict, ledger: dict, program: dict, now) -> dict:
+    eff_fn = lambda d: rmod.effective_schedule(cfg, program, d)[0]
+    week = planmod.build_week(cfg, now, ledger, eff_fn)
+    goals = {z.zone: z for z in planmod.zone_goals(cfg, ledger)}
+    planned = {}
+    for day in week:
+        for r in day["runs"]:
+            planned[r["zone"]] = planned.get(r["zone"], 0) + 1
+    zones = [{"zone": zn, "name": g.name, "target": g.target_passes, "delivered": g.delivered,
+              "planned": planned.get(zn, 0)} for zn, g in sorted(goals.items())]
+    return {"days": week, "zones": zones}
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_SCHEDULE_WEEK})
+@websocket_api.async_response
+async def _ws_schedule_week(hass: HomeAssistant, connection, msg) -> None:
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    cfg, ledger = await _plan_ctx(hass, coordinator)
+    connection.send_result(msg["id"], _week_payload(cfg, ledger, _program(coordinator), _now()))
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_GET_RESTRICTIONS})
+@websocket_api.async_response
+async def _ws_get_restrictions(hass: HomeAssistant, connection, msg) -> None:
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    prog = _program(coordinator)
+    connection.send_result(msg["id"], {"program": prog, "templates": rmod.template_list(),
+                                       "status": rmod.status(prog, _now())})
+
+
+async def _store_program(hass, coordinator, program: dict) -> dict:
+    clean = rmod.validate(program)
+    await async_save_restrictions(hass, coordinator.controller_id, clean)
+    coordinator.restrictions = clean
+    return clean
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_SAVE_RESTRICTIONS,
+    vol.Optional("program"): dict,
+    vol.Optional("template"): str,
+})
+@websocket_api.async_response
+async def _ws_save_restrictions(hass: HomeAssistant, connection, msg) -> None:
+    """Save the whole program, or (with `template`) replace the tiers with a template's."""
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    prog = msg.get("program") or _program(coordinator)
+    if msg.get("template"):
+        try:
+            prog = rmod.from_template(prog, msg["template"])
+        except KeyError:
+            connection.send_error(msg["id"], "not_found", "Unknown template.")
+            return
+    clean = await _store_program(hass, coordinator, prog)
+    connection.send_result(msg["id"], {"program": clean, "status": rmod.status(clean, _now())})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_SET_TIER,
+    vol.Optional("tier"): vol.Any(None, str),
+})
+@websocket_api.async_response
+async def _ws_set_tier(hass: HomeAssistant, connection, msg) -> None:
+    """Tap a tier: make it the active one (None = no restrictions)."""
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    prog = dict(_program(coordinator))
+    tid = msg.get("tier")
+    if tid is not None and not any(t["id"] == tid for t in prog["tiers"]):
+        connection.send_error(msg["id"], "not_found", "No such tier.")
+        return
+    prog["active"] = tid
+    clean = await _store_program(hass, coordinator, prog)
+    connection.send_result(msg["id"], {"program": clean, "status": rmod.status(clean, _now())})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_RESTRICTIONS_PREVIEW,
+    vol.Optional("tier"): vol.Any(None, str),
+    vol.Optional("program"): dict,
+})
+@websocket_api.async_response
+async def _ws_restrictions_preview(hass: HomeAssistant, connection, msg) -> None:
+    """This week's plan as it would look under a tier (without making it active)."""
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    prog = rmod.validate(msg["program"]) if msg.get("program") else dict(_program(coordinator))
+    prog["active"] = msg.get("tier")
+    cfg, ledger = await _plan_ctx(hass, coordinator)
+    now = _now()
+    payload = _week_payload(cfg, ledger, prog, now)
+    payload["in_season"] = rmod.in_season(prog, now.date())
+    connection.send_result(msg["id"], payload)
 
 
 def async_register_ws(hass: HomeAssistant) -> None:
@@ -240,3 +412,9 @@ def async_register_ws(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _ws_get_schedule)
     websocket_api.async_register_command(hass, _ws_save_schedule)
     websocket_api.async_register_command(hass, _ws_schedule_preview)
+    websocket_api.async_register_command(hass, _ws_schedule_week)
+    websocket_api.async_register_command(hass, _ws_get_restrictions)
+    websocket_api.async_register_command(hass, _ws_save_restrictions)
+    websocket_api.async_register_command(hass, _ws_set_tier)
+    websocket_api.async_register_command(hass, _ws_restrictions_preview)
+    websocket_api.async_register_command(hass, _ws_check_manual)

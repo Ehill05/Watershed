@@ -18,13 +18,14 @@ from .const import (
     DEFAULT_ENABLE_CONTROL, DOMAIN,
 )
 from . import plan as planmod
+from . import restrictions as rmod
 from .control import WatershedControl
 from .coordinator import WatershedCoordinator
 from .executor import WateringExecutor
 from .panel import async_register_panel, async_remove_panel
 from .runlog import RunLog
 from .runner import WateringRunner
-from .storage import async_load_ledger, async_load_schedule, async_save_ledger
+from .storage import async_load_ledger, async_load_restrictions, async_load_schedule, async_save_ledger
 from .websocket import async_register_ws
 
 # How often the runner checks whether a zone is due. One pass is minutes long, so
@@ -65,12 +66,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: WatershedConfigEntry) ->
         save_ledger=lambda ledger: async_save_ledger(hass, cid, ledger),
     )
     coordinator.runner = runner
+    coordinator.restrictions = rmod.validate(await async_load_restrictions(hass, cid) or rmod.EMPTY_PROGRAM)
 
     async def _runner_tick(_now) -> None:
         if not coordinator.control.enabled or runner.busy:
             return
         saved = await async_load_schedule(hass, cid)
-        cfg_holder["cfg"] = planmod.validate(saved) if saved else None
+        cfg = planmod.validate(saved) if saved else None
+        if cfg:
+            # The active restriction tier reshapes the days and hours the plan may use.
+            today = dt_util.now().replace(tzinfo=None).date()
+            cfg = rmod.effective_schedule(cfg, coordinator.restrictions, today)[0]
+        cfg_holder["cfg"] = cfg
         if cfg_holder["cfg"]:
             # Naive local time: the plan/windows layer works in local wall-clock.
             hass.async_create_task(runner.async_run_once(dt_util.now().replace(tzinfo=None)))

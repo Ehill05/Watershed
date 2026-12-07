@@ -33,41 +33,47 @@ download a copy. Restoring it to the controller arrives with the control phase
 
 ## Screens
 
-- **Yard** (home): the map, sized to your window, with an overview beside it. While
-  a zone waters, the overview shows that zone's shape filling in, the percent done and
-  time left, estimated from Watershed's own record of that zone's past runs (or, until
-  there is one, roughly from the controller's last full run). Below that: last run,
-  rain/freeze sensor, errors and every zone's status. Click a zone or head for a
-  summary and its zone page.
-- **Demo run**: on the Yard view, a Demo run button sweeps through the zones as if
-  watering — each zone lights up with a spray fan sweeping across it from its head —
-  plus a Build animation in which every zone grows out from its head at the same pace
-  until it meets its neighbours (a watershed). One speed slider (0.25×–4×) drives
-  both, live, so you can record videos or GIFs. Visual only; it sends nothing to the
-  controller.
-- **Map editor**: the full-size map with the editing tools. Pick what to edit
+Six tabs, left-aligned, at one width on every page so nothing shifts as you switch.
+The header always shows the restriction tier in force, whether anything is watering,
+and a Stop all button.
+
+- **Yard** (home): the map beside a status card. While a zone waters, the card
+  "prints" that zone's shape: a tight jet sweeps from the head to the edge (full
+  circles turn one way each pass; partial arcs sweep, drop low and swing back), the
+  fill deepens as the run goes on, and a faint blue trail soaks in behind the jet.
+  Runs Watershed started show exact time left; the controller's own runs are
+  estimated from past runs. A **Demo run** plays the same motion on the map (visual
+  only), and **Build animation** grows every zone out from its head.
+- **Zones**: a tile per zone showing its shape, the days it waters this week (M-S
+  squares), and either its next planned run or, while running, the pass, countdown
+  and finish time. Tiles update in place: no jumps, and an open sheet stays open.
+  **Run…** opens a run sheet: pick passes (or minutes), see when it finishes, whether
+  the active restriction allows it (with a "Run anyway" for when you know better), and
+  how it counts toward the plan. Each zone has its own page: shape, place in the plan,
+  run history and the controller's settings.
+- **Plan**: this week at a glance (day colours), today's timeline with runs packed to
+  finish at the end of each window, passes per zone, pass length and priority, and your
+  own windows, allowed days and goal period (used when no restriction is in force).
+- **Restrictions**: your town's levels, set up once. Tap a level when it's announced
+  and the plan re-fits to its days and hours; manual runs are checked against it too.
+  Each level has days (any, odd/even by address, odd or even dates, chosen weekdays, or
+  none), hours, an optional daily pass cap and a manual-run rule. Start from a
+  template (a basic three-level town template is built in) or add your own. Set your
+  address as odd or even (only that is stored) and an optional season (for example
+  May 1 to Sep 30); outside it your own plan runs. A preview shows what each level
+  does to this week's plan.
+- **Map editor**: the map with the editing tools. Pick what to edit
   (Yard areas, Obstacles, Heads, Zones) and only that step's tools and points
   appear. *Load all controller shapes* places every zone's stored outline on its
   head in one go; **Fit shape** lets you drag a zone's outline into place and turn
   it to match the lawn, which calibrates that head's position and direction.
-  **Auto-fit** does that for every zone at once: it turns each head's real controller
-  shape (and, if you allow it, moves the head up to 2, 5 or 10 ft) until the zones fill
-  your yard and fit against each other with the least gap, overlap and spray off the
-  yard, then reports coverage and offers Undo. **Check coverage** measures the zones
-  as drawn (dry lawn, overlap by zone pair, spray off the yard) and shades it on the map. A "Show" row toggles layers and the
-  base map; buttons under the zoom controls fit the map to your yard and measure
-  distances in feet, and a scale bar shows the map's scale.
-- **Zones**: a card per zone with its controller shape; each zone has its own page
-  (shape, settings such as seeding and double coverage, schedules).
-- **Irrigreen schedules**: the controller's own routines. Can be hidden in Settings
-  if Watershed runs your watering; you're still warned if one is switched on.
-- **Profiles**: saved sets of zone shapes.
-- Only what your controller actually uses is offered (enabled zones, existing
-  schedules, configured sensors). Settings lists the rest (valve zones, master
-  valve, flow meters, spare sensor inputs) as available but unused; support for
-  them is planned.
-- **Settings**: base map, custom satellite URL and key, the schedules toggle, and
-  controller details (hidden until you click Show, so they stay out of screenshots).
+  **Auto-fit** does that for every zone at once and reports coverage with Undo;
+  **Check coverage** measures dry lawn, overlap and spray off the yard. Below the map,
+  **Profiles** keep swappable sets of zone shapes ("summer", "new sod", "beds only").
+- **Settings**: base map and custom satellite URL, maximum throw, zone shape
+  direction, the master backup, the controller's own Irrigreen schedules (with a
+  warning if one would water on top of Watershed's plan), controller features in use
+  and available, and controller details (hidden until you click Show).
 
 ## What you get
 

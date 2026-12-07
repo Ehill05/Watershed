@@ -71,3 +71,17 @@ async def async_load_ledger(hass: HomeAssistant, controller_id: str) -> dict[str
 
 async def async_save_ledger(hass: HomeAssistant, controller_id: str, ledger: dict[str, Any]) -> None:
     await _ledger_store(hass, controller_id).async_save(ledger)
+
+
+# --- water-restriction tiers (the user's town levels; see restrictions.py) --
+def _restrictions_store(hass: HomeAssistant, controller_id: str) -> Store:
+    return Store(hass, STORAGE_VERSION, f"{DOMAIN}_restrictions_{controller_id}")
+
+
+async def async_load_restrictions(hass: HomeAssistant, controller_id: str) -> dict[str, Any] | None:
+    data = await _restrictions_store(hass, controller_id).async_load()
+    return data if isinstance(data, dict) else None
+
+
+async def async_save_restrictions(hass: HomeAssistant, controller_id: str, program: dict[str, Any]) -> None:
+    await _restrictions_store(hass, controller_id).async_save(program)

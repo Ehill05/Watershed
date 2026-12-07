@@ -12,6 +12,7 @@
  */
 
 // Irrigreen spec: programmable throw 5-30 ft per head.
+const WS_VERSION = "0.22.0";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -19,7 +20,8 @@ const AF_OUT = 2, AF_OBS = 3, AF_OVL = 0.5;
 /* Irrigreen's pressure chart: max water distance 25 ft at 40 PSI, rising 2.5 ft per
    10 PSI to 35 ft at 80 PSI (assumes 8+ GPM at the head). Heads are rated for 40-80 PSI. */
 const throwFromPsi = (psi) => 25 + (Math.min(80, Math.max(40, psi)) - 40) * 0.25;
-const DEMO_DWELL = 4.5;      // seconds of demo time each zone waters
+const DEMO_DWELL = 6;        // seconds of demo time each zone waters
+const DEMO_PASSES = 2;       // passes shown per zone in the demo
 const FT_PER_M = 3.28084, M_PER_DEG = 111320;
 const OBSTACLE_TYPES = { house: "#8892a0", bed: "#7a9a5a", patio: "#b6a06a", other: "#9a7db0" };
 const DEFAULT_SETTINGS = { hideSchedules: false, shapeCCW: false, throwMode: "psi", psi: 60, throwFt: 30, layers: { heads: true, zones: true, areas: true, obstacles: true } };
@@ -33,6 +35,91 @@ const ICON_FIT = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" st
 const ICON_RULER = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M1.5 10.5 10.5 1.5l4 4-9 9z"/><path d="M4.5 7.5l1.5 1.5M6.5 5.5l1 1M8.5 3.5l1.5 1.5" stroke-linecap="round"/></svg>';
 
 /* ---- auto-layout geometry (works in planar feet) ---- */
+
+/* ---------- shared "printing" visual (zone tiles, Yard status, run sheet) ----------
+   One colour: idle teal; a running zone turns green and its fill deepens with progress.
+   Water is a tight jet from the head to the zone edge. Full-circle zones rotate one way,
+   one turn per pass. Partial arcs sweep start->end, then the spray drops low while the
+   head swings back, then the next pass starts (to be confirmed against real heads).
+   Where the jet just watered stays faintly blue and fades, like water soaking in.
+   Shape: {span:[a0,a1] degrees clockwise from north, pts:[[angle,dist],...]} or
+   {span, xy:[[x,y],...]} in feet with the head at 0,0 and y pointing north. */
+const PF = (() => {
+  const IDLE = "#35D0A5", RUN = "#5fbf2f", WATER = "#cfe9ff", WET = "#7cc0f5", SWEEP = 0.86;
+  const P = (cx, cy, a, r) => { const t = a * Math.PI / 180; return [cx + Math.sin(t) * r, cy - Math.cos(t) * r]; };
+  const full = (s) => s.span[1] - s.span[0] >= 359.5;
+  function fit(s, W, H, PAD) {
+    const raw = s.xy ? s.xy.map(([x, y]) => [x, -y]) : s.pts.map(([a, d]) => P(0, 0, a, d));
+    const all = [...raw, [0, 0]], xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+    const w = Math.max(1e-6, Math.max(...xs) - Math.min(...xs)), h = Math.max(1e-6, Math.max(...ys) - Math.min(...ys));
+    const k = Math.min((W - 2 * PAD) / w, (H - 2 * PAD) / h);
+    const ox = PAD + ((W - 2 * PAD) - w * k) / 2 - Math.min(...xs) * k, oy = PAD + ((H - 2 * PAD) - h * k) / 2 - Math.min(...ys) * k;
+    const pts = raw.map(([x, y]) => [ox + x * k, oy + y * k]); if (!s.xy && !full(s)) pts.unshift([ox, oy]);
+    const rmax = Math.max(...pts.map(([x, y]) => Math.hypot(x - ox, y - oy))) + 6;
+    return { cx: ox, cy: oy, rmax, poly: pts.map((p) => p.map((v) => v.toFixed(1)).join(",")).join(" ") };
+  }
+  function phase(s, t, passes) {
+    const span = s.span[1] - s.span[0], x = Math.max(0, Math.min(t, 0.99999)) * passes, pass = Math.floor(x), f = x - pass;
+    if (full(s)) return { a: s.span[0] + x * 360, on: true, pass };
+    if (f < SWEEP) return { a: s.span[0] + (f / SWEEP) * span, on: true, pass };
+    return { a: s.span[1] - ((f - SWEEP) / (1 - SWEEP)) * span, on: false, pass };
+  }
+  function slice(cx, cy, a0, a1, R) {
+    if (a1 < a0) [a0, a1] = [a1, a0];
+    const [x0, y0] = P(cx, cy, a0, R), [x1, y1] = P(cx, cy, a1, R);
+    return `M${cx.toFixed(1)} ${cy.toFixed(1)} L${x0.toFixed(1)} ${y0.toFixed(1)} A${R.toFixed(1)} ${R.toFixed(1)} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1.toFixed(1)} ${y1.toFixed(1)} Z`;
+  }
+  function jet(cx, cy, a, R, op, s) {
+    let out = "";
+    for (let k = -2; k <= 2; k++) {
+      const b = a + k; if (!full(s) && (b < s.span[0] || b > s.span[1])) continue;
+      const [x, y] = P(cx, cy, b, R), o = (k === 0 ? 0.75 : 0.42 - 0.08 * Math.abs(k)) * op;
+      out += `<line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${WATER}" stroke-width="${k === 0 ? 2.4 : 1.2}" stroke-opacity="${o.toFixed(3)}" stroke-linecap="round"/>`;
+    }
+    return out;
+  }
+  function markup(s, t, passes, { W = 170, H = 170, id = "x", grid = true } = {}) {
+    passes = Math.max(1, passes || 1);
+    const { cx, cy, rmax, poly } = fit(s, W, H, Math.min(W, H) < 100 ? 5 : 10), running = t > 0 && t < 1;
+    const col = running ? RUN : IDLE, fillOp = running ? 0.12 + 0.5 * t : 0.05;
+    let wet = "", water = "";
+    if (running) {
+      const cur = phase(s, t, passes), TRAIL = 0.16 / passes, N = 18, step = 0.34 / N;
+      for (let i = 1; i <= N; i++) {
+        const ts = t - i * TRAIL / N; if (ts <= 0) break;
+        const ph = phase(s, ts, passes); if (!ph.on) continue;
+        const anchor = full(s) || (cur.on && ph.pass === cur.pass) ? cur.a : s.span[1];
+        if (Math.abs(ph.a - anchor) > 0.2) wet += `<path d="${slice(cx, cy, anchor, ph.a, rmax)}" fill="${WET}" fill-opacity="${step.toFixed(4)}"/>`;
+      }
+      water = cur.on ? jet(cx, cy, cur.a, rmax, 1, s) : jet(cx, cy, cur.a, rmax * 0.16, 0.6, s);
+    }
+    const bg = grid ? `<pattern id="g${id}" width="14" height="14" patternUnits="userSpaceOnUse"><path d="M14 0H0V14" fill="none" stroke="#1a242d"/></pattern>` : "";
+    return `<defs>${bg}<clipPath id="c${id}"><polygon points="${poly}"/></clipPath></defs>
+      ${grid ? `<rect width="${W}" height="${H}" rx="12" fill="url(#g${id})"/>` : ""}
+      <polygon points="${poly}" fill="${col}" fill-opacity="${fillOp.toFixed(3)}"/>
+      <g clip-path="url(#c${id})">${wet}${water}</g>
+      <polygon points="${poly}" fill="none" stroke="${col}" stroke-width="${running ? 3 : 2}" stroke-linejoin="round"/>
+      <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.5" fill="${running ? "#eaf6ff" : "#E8EEF2"}" stroke="#0E1318" stroke-width="2"/>`;
+  }
+  const svg = (s, t, passes, o = {}) => { const W = o.W || 170, H = o.H || 170;
+    return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="max-width:100%;height:auto">${markup(s, t, passes, o)}</svg>`; };
+  // Controller polar shape -> PF shape. The widest angular gap (90 deg or more) marks a partial arc.
+  function fromPolar(points, dir) {
+    if (!points || points.length < 3) return null;
+    const pts = points.map((q) => [(((dir * q.angle_deg) % 360) + 360) % 360, q.dist_ft]).sort((a, b) => a[0] - b[0]);
+    let gap = 0, gi = -1;
+    for (let i = 0; i < pts.length; i++) { const g = ((pts[(i + 1) % pts.length][0] - pts[i][0]) + 360) % 360 || 360; if (g > gap) { gap = g; gi = i; } }
+    if (gap < 90) return { span: [0, 360], pts };
+    const start = (gi + 1) % pts.length, ord = [];
+    for (let k = 0; k < pts.length; k++) { const [a, d] = pts[(start + k) % pts.length]; ord.push([a < pts[start][0] ? a + 360 : a, d]); }
+    return { span: [ord[0][0], ord[ord.length - 1][0]], pts: ord };
+  }
+  return { svg, markup, phase, fromPolar, full };
+})();
+const DAY_KEYS = ["mo", "tu", "we", "th", "fr", "sa", "su"];
+// Seven day squares M..S; `on` is a set of weekday numbers (Mon=0) that get their colour.
+const DAYS = (on) => `<span class="days">${DAY_KEYS.map((k, i) => `<i class="${on.has(i) ? "y " + k : ""}">${"MTWTFSS"[i]}</i>`).join("")}</span>`;
+
 const AL = {
   rayToSeg(ox, oy, dx, dy, ax, ay, bx, by) {
     const ex = bx - ax, ey = by - ay, den = dx * ey - dy * ex;
@@ -186,7 +273,8 @@ class WatershedPanel extends HTMLElement {
     try { this._data = await this._hass.connection.sendMessagePromise({ type: "watershed/get_data" }); this._error = null; }
     catch (e) { this._error = (e && e.message) || "Couldn't reach the controller."; }
     this._updateHeader();
-    if (this._tab === "zones" || this._tab === "schedule") this._renderBody();
+    // Patch what changed instead of rebuilding the page: no scroll jumps, open sheets stay open.
+    if (this._tab === "zones") this._zonesLive(true);
     else if (this._tab === "yard") { this._renderStatus(); if (!this._anim) { this._redraw(); this._renderZoneInfo(); } }
   }
   _settings() { return this._map && this._map.settings ? this._map.settings : DEFAULT_SETTINGS; }
@@ -233,20 +321,98 @@ class WatershedPanel extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <link rel="stylesheet" href="/watershed_panel/leaflet/leaflet.css">
       <style>
-        :host{--bg:#0E1318;--panel:#172029;--line:#263240;--ink:#E8EEF2;--sub:#8CA0AD;--teal:#35D0A5;--green:#5fbf2f;--blue:#4FA8E8;--amber:#E0A33C;
-              display:block;height:100%;background:var(--bg);color:var(--ink);font-family:Inter,Roboto,system-ui,sans-serif;}
-        /* Header and tabs stay put at a fixed width on every tab; only the page body
-           widens on the map-heavy tabs, so the nav never shifts between tabs. */
-        .wrap{padding:16px 20px 60px;}
-        .wrap > header, .wrap > nav, #body{max-width:1180px;margin-left:auto;margin-right:auto;}
-        .wrap.wide #body{max-width:none;}
-        header{display:flex;align-items:center;gap:14px;padding:6px 0 14px;}
-        header h1{font-size:18px;font-weight:700;margin:0;}
-        .pill{margin-left:auto;font-size:12px;padding:4px 10px;border-radius:999px;background:#13241c;color:var(--teal);border:1px solid #1d3a2c;}
-        .pill.run{background:#132a16;color:var(--green);} .pill.err{background:#2a1416;color:#f6a;border-color:#512;}
-        nav{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:16px;}
-        nav button{background:none;border:0;color:var(--sub);padding:10px 14px;font-size:14px;cursor:pointer;border-bottom:2px solid transparent;}
-        nav button.on{color:var(--ink);border-bottom-color:var(--teal);}
+        :host{--bg:#0E1318;--panel:#141c24;--card:#141c24;--card2:#111920;--well:#0f1720;--line:#263240;--line2:#1d2731;--ink:#E8EEF2;--sub:#8CA0AD;--faint:#5d6f7c;
+              --teal:#35D0A5;--green:#5fbf2f;--blue:#4FA8E8;--amber:#E0A33C;--pink:#ff7a9c;
+              --mon:#4FA8E8;--tue:#E0A33C;--wed:#B98CF0;--thu:#F07C82;--fri:#5ED4D8;--sat:#E9D45B;--sun:#E77FC3;
+              display:block;height:100%;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif;}
+        /* One width and one left edge on every tab: title, tabs and page all line up,
+           and nothing changes width when you switch tabs. */
+        .wrap{max-width:1280px;margin:0 auto;padding:18px 24px 60px;box-sizing:border-box;}
+        header{display:flex;align-items:center;gap:12px;height:44px;}
+        header h1{font-size:20px;font-weight:700;margin:0;letter-spacing:-.2px;}
+        header .sp{flex:1;}
+        nav{display:flex;gap:2px;border-bottom:1px solid var(--line);margin:6px 0 20px;overflow-x:auto;scrollbar-width:none;}
+        nav button{background:none;border:0;color:var(--sub);padding:10px 14px;font-size:14px;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap;font-family:inherit;}
+        nav button:first-child{padding-left:2px;}
+        nav button.on{color:var(--ink);border-bottom-color:var(--teal);font-weight:600;}
+        /* status pills: fixed min-width so a change of state never resizes the row */
+        .xchip{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:4px 11px;border-radius:999px;font-size:12px;font-weight:700;border:1px solid;white-space:nowrap;box-sizing:border-box;}
+        .xchip.state{min-width:104px;}
+        .c-idle{color:var(--teal);background:#13241c;border-color:#1d3a2c;} .c-live{color:var(--green);background:#132a16;border-color:#1d5c43;}
+        .c-tier{color:var(--amber);background:#2a2214;border-color:#5a4520;cursor:pointer;} .c-off{color:var(--sub);background:#151d25;border-color:var(--line);}
+        .c-err{color:var(--pink);background:#2a1416;border-color:#5a2231;}
+        .xbtn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--line);background:#101820;color:var(--ink);border-radius:10px;padding:9px 16px;font-size:13px;font-weight:600;white-space:nowrap;cursor:pointer;font-family:inherit;box-sizing:border-box;}
+        .xbtn:disabled{opacity:.4;cursor:default;}
+        .xbtn.run{border-color:#1f6b4f;color:var(--teal);background:#13251d;} .xbtn.go{border-color:#1f6b4f;color:#07140f;background:var(--teal);}
+        .xbtn.stop{border-color:#5a2231;color:var(--pink);background:#20121a;} .xbtn.ghost{background:none;} .xbtn.sm{padding:6px 11px;font-size:12px;}
+        .xseg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;}
+        .xseg button{background:none;border:0;padding:7px 14px;font-size:13px;color:var(--sub);cursor:pointer;font-family:inherit;}
+        .xseg button.on{background:#1f2c38;color:var(--ink);font-weight:600;}
+        .num,.big,time{font-variant-numeric:tabular-nums;}
+        .sub{color:var(--sub);font-size:12px;}
+        .ph{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:16px;flex-wrap:wrap;}
+        .ph h2{font-size:18px;margin:0;} .ph .sub{color:var(--sub);font-size:13px;margin-top:3px;}
+        .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;} @media (max-width:860px){.grid2{grid-template-columns:1fr;}}
+        .well{background:var(--well);border:1px solid var(--line);border-radius:12px;padding:12px;}
+        .days{display:inline-flex;gap:3px;}
+        .days i{width:17px;height:17px;border-radius:5px;font-size:9px;font-weight:800;font-style:normal;display:inline-flex;align-items:center;justify-content:center;color:#3d4c58;border:1px solid #23303b;box-sizing:border-box;}
+        .days i.y{color:#0b1015;border-color:transparent;}
+        .days i.y.mo{background:var(--mon);}.days i.y.tu{background:var(--tue);}.days i.y.we{background:var(--wed);}.days i.y.th{background:var(--thu);}.days i.y.fr{background:var(--fri);}.days i.y.sa{background:var(--sat);}.days i.y.su{background:var(--sun);}
+        .tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;} @media (max-width:900px){.tiles{grid-template-columns:1fr;}}
+        .tile{position:relative;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;display:flex;gap:18px;align-items:center;min-height:204px;box-sizing:border-box;cursor:pointer;}
+        .tile:hover{border-color:#35506a;} .tile.running{border-color:#1d5c43;box-shadow:0 0 0 1px #1d5c43 inset;}
+        .tile > .days{position:absolute;top:14px;right:14px;}
+        .tile .art{flex:none;width:170px;height:170px;}
+        .tbody{flex:1;min-width:0;align-self:stretch;display:flex;flex-direction:column;justify-content:center;padding-top:10px;}
+        .tbody .act{margin-top:auto;padding-top:12px;display:flex;gap:8px;}
+        .zname{font-size:16px;font-weight:700;} .meta{font-size:12px;color:var(--sub);margin-top:3px;line-height:1.5;}
+        .big{font-size:26px;font-weight:700;letter-spacing:-.5px;} .big small{font-size:13px;color:var(--sub);font-weight:500;}
+        .passes{display:flex;gap:5px;margin-top:8px;} .passes i{width:22px;height:6px;border-radius:3px;background:#1f2a34;}
+        .passes i.done{background:var(--green);} .passes i.cur{background:linear-gradient(90deg,var(--green) var(--f),#1f2a34 var(--f));}
+        .xbar{height:8px;border-radius:999px;background:var(--well);border:1px solid var(--line);overflow:hidden;} .xbar i{display:block;height:100%;background:var(--green);}
+        .modal{position:fixed;inset:0;background:#05080bcc;display:flex;align-items:center;justify-content:center;z-index:2000;padding:20px;}
+        .sheet{width:min(780px,100%);max-height:calc(100vh - 40px);overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:20px;padding:24px;box-shadow:0 30px 80px #000a;box-sizing:border-box;}
+        .pc{flex:1;border:1px solid var(--line);border-radius:12px;padding:12px;text-align:center;cursor:pointer;background:none;color:var(--ink);font-family:inherit;}
+        .pc.on{border-color:#1f6b4f;background:#13251d;} .pc b{display:block;font-size:22px;} .pc span{font-size:12px;color:var(--sub);} .pc.on span{color:var(--teal);}
+        .xkv{display:flex;justify-content:space-between;gap:12px;font-size:13px;padding:7px 0;border-top:1px solid var(--line2);} .xkv:first-child{border-top:0;} .xkv > span:first-child{color:var(--sub);white-space:nowrap;}
+        .ok{color:var(--green);} .bad{color:var(--amber);}
+        .tl{position:relative;height:30px;background:#0b1218;border:1px solid var(--line);border-radius:8px;margin-top:10px;}
+        .tl.tall{height:70px;border-radius:10px;}
+        .tl .win{position:absolute;top:0;bottom:0;background:#13221c;border-left:1px dashed #2f6b57;border-right:1px dashed #2f6b57;}
+        .tl .win span{position:absolute;top:4px;left:6px;font-size:10px;color:#6fae95;white-space:nowrap;}
+        .tl .blk{position:absolute;top:6px;bottom:6px;background:var(--teal);border-radius:5px;}
+        .tl .run{position:absolute;height:22px;bottom:10px;border-radius:5px;color:#0b1015;font-size:10px;font-weight:700;padding:4px 6px;overflow:hidden;white-space:nowrap;box-sizing:border-box;}
+        .tl .now{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink);}
+        .ax{position:relative;height:16px;font-size:10px;color:var(--faint);margin-top:4px;} .ax span{position:absolute;transform:translateX(-50%);white-space:nowrap;}
+        .week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px;margin-top:14px;}
+        .day{border:1px solid var(--line);border-radius:12px;padding:10px;height:230px;display:flex;flex-direction:column;box-sizing:border-box;}
+        .day.off{opacity:.45;} .day.today{border-color:#1f6b4f;box-shadow:0 0 0 1px #1f6b4f inset;}
+        .dname{font-size:12px;color:var(--sub);text-align:center;} .dnum{font-size:18px;font-weight:700;text-align:center;margin:2px 0 8px;}
+        .day:not(.off) .dnum{color:var(--dc);}
+        .stack{flex:1;display:flex;flex-direction:column;justify-content:flex-end;gap:4px;min-height:0;overflow:hidden;} .off .stack{justify-content:center;}
+        .zbar{border-radius:5px;background:var(--dc);color:#07140f;font-size:10px;font-weight:700;padding:2px 5px;white-space:nowrap;overflow:hidden;flex:none;}
+        .dpill{font-size:10px;color:var(--sub);text-align:center;margin-top:6px;} .noh{color:var(--sub);font-size:11px;text-align:center;}
+        .zl{display:grid;grid-template-columns:minmax(0,1fr) 110px 110px 100px;gap:10px;align-items:center;font-size:13px;padding:9px 0;border-top:1px solid var(--line2);}
+        .zl.h{color:var(--sub);font-size:11px;font-weight:600;border-top:0;}
+        .step{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:8px;overflow:hidden;}
+        .step button{background:none;border:0;color:var(--sub);padding:4px 9px;cursor:pointer;font-size:14px;} .step span{padding:4px 8px;min-width:18px;text-align:center;font-variant-numeric:tabular-nums;}
+        .opt{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 0;border-top:1px solid var(--line2);flex-wrap:wrap;}
+        .opt:first-of-type{border-top:0;} .opt b{font-size:13px;display:block;} .opt .sub{font-size:12px;margin-top:2px;}
+        .tier{border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;align-items:center;gap:14px;margin-top:10px;background:var(--card2);cursor:pointer;}
+        .tier:hover{border-color:#35506a;} .tier.on{border-color:var(--tc,#7a5a22);box-shadow:0 0 0 1px var(--tc,#7a5a22) inset;background:#17150f;}
+        .tier .sw{width:10px;align-self:stretch;border-radius:5px;background:var(--tc,#394a57);flex:none;}
+        .tname{font-weight:700;font-size:14px;} .trule{font-size:12px;color:var(--sub);margin:2px 0 8px;}
+        .clock{position:relative;height:8px;border-radius:4px;background:#1f2a34;width:150px;} .clock b{position:absolute;top:0;bottom:0;background:var(--teal);border-radius:4px;}
+        .cax{display:flex;justify-content:space-between;width:150px;font-size:9px;color:var(--faint);margin-top:3px;}
+        .wk{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin-top:12px;height:140px;} .wk > div{display:flex;flex-direction:column;}
+        .wk .col{flex:1;display:flex;flex-direction:column;justify-content:flex-end;gap:3px;} .wk .seg2{border-radius:4px;background:var(--dc);}
+        .wk .lb{font-size:11px;color:var(--sub);text-align:center;margin-top:4px;} .wk [style*="--dc"] .lb{color:var(--dc);font-weight:700;}
+        .wlist{display:flex;flex-direction:column;gap:6px;} .wrow{display:flex;gap:6px;align-items:center;}
+        .wrow input[type=time]{width:120px;}
+        .profgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;}
+        .prof{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;} .prof.on{border-color:#1f6b4f;box-shadow:0 0 0 1px #1f6b4f inset;}
+        .thumbs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:12px 0;} .thumbs > div{background:var(--well);border-radius:8px;aspect-ratio:1;display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--faint);}
+        .thumbs svg{width:100%;height:100%;}
         .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px;}
         .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;}
         .card h3{margin:0 0 4px;font-size:14px;} .card .sub{color:var(--sub);font-size:12px;}
@@ -317,7 +483,9 @@ class WatershedPanel extends HTMLElement {
         .chk{display:flex;align-items:center;gap:8px;font-size:13px;margin:10px 0;}
       </style>
       <div class="wrap">
-        <header><h1>Watershed</h1><span class="pill" id="state">...</span></header>
+        <header><h1>Watershed</h1><span class="sp"></span><span id="tierchip"></span>
+          <span class="xchip state c-off" id="state">…</span>
+          <button class="xbtn stop sm" id="stopall" disabled>■ Stop all</button></header>
         <nav id="nav"></nav>
         <div id="body"></div>
       </div>`;
@@ -326,6 +494,8 @@ class WatershedPanel extends HTMLElement {
       const b = e.target.closest("button[data-t]"); if (!b) return;
       this._goTab(b.dataset.t);
     });
+    this.shadowRoot.getElementById("stopall").addEventListener("click", () => this._stopAll());
+    this.shadowRoot.getElementById("tierchip").addEventListener("click", () => this._goTab("restrictions"));
   }
   _goTab(t) {
     if (t === this._tab) return;
@@ -336,33 +506,36 @@ class WatershedPanel extends HTMLElement {
   }
   _renderNav() {
     const nav = this.shadowRoot.getElementById("nav"); if (!nav) return;
-    const tabs = [["yard", "Yard"], ["zones", "Zones"], ["plan", "Watering plan"], ["editor", "Map editor"]];
-    if (!this._settings().hideSchedules) tabs.push(["schedule", "Irrigreen schedules"]);
-    tabs.push(["profiles", "Profiles"], ["settings", "Settings"]);
-    if (this._tab === "schedule" && this._settings().hideSchedules) this._tab = "yard";
+    // Profiles live under Map editor, the controller's own schedules under Settings.
+    const tabs = [["yard", "Yard"], ["zones", "Zones"], ["plan", "Plan"], ["restrictions", "Restrictions"], ["editor", "Map editor"], ["settings", "Settings"]];
+    if (this._tab === "schedule" || this._tab === "profiles") this._tab = this._tab === "profiles" ? "editor" : "settings";
     nav.innerHTML = tabs.map(([k, l]) => `<button data-t="${k}" class="${this._tab === k ? "on" : ""}">${l}</button>`).join("");
   }
 
   _updateHeader() {
     const st = this.shadowRoot.getElementById("state"); if (!st) return;
     const d = this._data;
-    if (this._error) { st.textContent = "Offline"; st.className = "pill err"; return; }
+    const stop = this.shadowRoot.getElementById("stopall"), tc = this.shadowRoot.getElementById("tierchip");
+    if (this._error) { st.textContent = "Offline"; st.className = "xchip state c-err"; return; }
     if (!d) return;
-    st.textContent = d.running ? "Watering" : (d.idle ? "Idle" : "Busy"); st.className = "pill" + (d.running ? " run" : "");
+    const run = !!(d.running || d.active_run);
+    st.textContent = run ? "● Watering" : (d.idle ? "Idle" : "Busy"); st.className = "xchip state " + (run ? "c-live" : "c-idle");
+    if (stop) stop.disabled = !(run && this._control().enabled);
+    const r = d.restrictions || {};
+    if (tc) tc.innerHTML = r.name ? `<span class="xchip c-tier" title="Restrictions">${this._esc(r.name)}${r.in_season ? "" : " · off season"}</span>` : "";
   }
 
   _renderBody() {
     const body = this.shadowRoot.getElementById("body"); if (!body) return;
-    const wrap = this.shadowRoot.querySelector(".wrap"); if (wrap) wrap.classList.toggle("wide", this._tab === "yard" || this._tab === "editor");
     if (this._tab !== "yard") this._tickLive(false);
+    if (this._tab !== "zones") this._zonesTimer(false);
     this._updateHeader();
     if (this._tab === "yard") { this._edit = false; return this._renderMap(body); }
     if (this._tab === "editor") { this._edit = true; return this._renderMap(body); }
-    if (this._error && (this._tab === "zones" || this._tab === "schedule")) { body.innerHTML = `<div class="err">${this._esc(this._error)}</div>`; return; }
-    if (this._tab === "zones") { body.innerHTML = this._zonePage != null ? this._zoneDetail(this._zonePage) : this._zonesList(); this._wireZones(); }
-    else if (this._tab === "plan") { body.innerHTML = this._planPage(); this._wirePlan(); }
-    else if (this._tab === "schedule") body.innerHTML = this._schedule();
-    else if (this._tab === "profiles") { if (!this._map) { body.innerHTML = `<div class="muted">Loading...</div>`; return; } body.innerHTML = this._profiles(); this._wireProfiles(); }
+    if (this._error && this._tab === "zones" && !this._data) { body.innerHTML = `<div class="err">${this._esc(this._error)}</div>`; return; }
+    if (this._tab === "zones") { this._loadPlanData(); body.innerHTML = this._zonePage != null ? this._zoneDetail(this._zonePage) : this._zonesList(); this._wireZones(); this._zonesLive(false); }
+    else if (this._tab === "plan") { this._loadPlanData(); body.innerHTML = this._planPage(); this._wirePlan(); }
+    else if (this._tab === "restrictions") { body.innerHTML = this._restrictionsPage(); this._wireRestrictions(); }
     else if (this._tab === "settings") { body.innerHTML = this._settingsPage(); this._wireSettings(); }
   }
 
@@ -423,100 +596,265 @@ class WatershedPanel extends HTMLElement {
     const sd = this._sysDir(), pts = s.points.map((q) => { const a = q.angle_deg * Math.PI / 180; return `${(c + sd * Math.sin(a) * q.dist_ft * k).toFixed(1)},${(c - Math.cos(a) * q.dist_ft * k).toFixed(1)}`; }).join(" ");
     return `<svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}">${ring}<polygon points="${pts}" fill="#35D0A522" stroke="#35D0A5" stroke-width="1.5"/><line x1="${c}" y1="${c}" x2="${c}" y2="${c - max * k}" stroke="#E0A33C" stroke-width="1" stroke-dasharray="2 3"/><circle cx="${c}" cy="${c}" r="4" fill="#E0A33C"/></svg>`;
   }
-  _zonesList() {
-    const d = this._data; if (!d) return `<div class="muted">Loading...</div>`;
-    const cards = d.zones.map((zz) => {
-      const { z, p, s, name, running } = this._zoneMeta(zz.zone);
-      const tags = p ? `${p.double_coverage ? '<span class="tag on">Double coverage</span>' : ""}${p.seed_until ? '<span class="tag on">Seeding</span>' : ""}<span class="tag">${this._esc(this._pretty(p.plant))}</span>` : "";
-      return `<div class="card click" data-zone="${z.zone}"><div class="zrow"><span class="dot ${running ? "on" : ""}"></span><h3>${z.zone}. ${this._esc(name)}</h3></div>
-        <div style="display:flex;gap:12px;align-items:center;margin-top:8px">${this._shapeSvg(s, 84)}
-        <div style="flex:1"><div class="kv"><span>Status</span><span>${this._esc(z.status)}</span></div><div class="kv"><span>Water adj</span><span>${p && p.water_adjust != null ? p.water_adjust : z.water_adjust}</span></div>${tags}</div></div></div>`;
-    }).join("");
-    return `<div class="grid">${cards}</div><div class="note">Click a zone for its page. Live from the controller over your LAN; read-only in this release.</div>`;
+  /* ---------- zones: tiles that print their shape; updated in place ---------- */
+  _pfShape(n) { const s = ((this._data || {}).zone_shapes || {})[String(n)]; return s ? PF.fromPolar(s.points, this._sysDir()) : null; }
+  _passSecs(n) {
+    const pz = ((this._sched || {}).zones || {})[String(n)];
+    if (pz && pz.pass_seconds > 0) return pz.pass_seconds;
+    const z = ((((this._data || {}).run_log || {}).zones) || {})[String(n)], zz = ((this._data || {}).zones || []).find((x) => x.zone === n);
+    const revs = Math.max(0, ...((zz && zz.schedule_revs) || [0]));
+    if (z && z.typical_secs && revs) return z.typical_secs / revs;
+    return 300;
   }
-  _zoneDetail(n) {
-    if (!this._data) return `<div class="muted">Loading...</div>`;
-    const { z, p, s, name, running } = this._zoneMeta(n);
-    const row = (k, v) => `<div class="kv"><span>${k}</span><span>${v}</span></div>`;
-    const hide = this._settings().hideSchedules;
-    const mx = Math.max(1, ...(z.schedule_revs || [0]));
-    const live = (this._data.schedules || []).map((x) => x.name);
-    const bars = (z.schedule_revs || []).map((r, i) => ({ r, nm: "ABCDEFGH"[i] })).filter((b) => live.includes(b.nm))
-      .map((b) => `<div style="flex:1;max-width:60px"><div class="revbar"><i style="height:${Math.round((b.r / mx) * 100)}%"></i></div><b>${b.nm}</b></div>`).join("");
-    const pts = s && s.points ? s.points.length : 0;
-    const maxR = pts ? Math.max(...s.points.map((q) => q.dist_ft)).toFixed(1) + " ft" : "—";
-    const zones = Object.keys((this._data.zone_prefs || {})).length ? this._data.zones.map((x) => x.zone) : [];
-    const i = zones.indexOf(n), prev = i > 0 ? zones[i - 1] : null, next = i >= 0 && i < zones.length - 1 ? zones[i + 1] : null;
-    return `<div style="display:flex;align-items:center;gap:12px"><button class="back" data-zback="1">← All zones</button><span class="spacer" style="flex:1"></span>
-        ${prev != null ? `<button class="back" data-zone="${prev}">‹ Zone ${prev}</button>` : ""}${next != null ? `<button class="back" data-zone="${next}">Zone ${next} ›</button>` : ""}</div>
-      <div class="zrow" style="margin-bottom:12px"><span class="dot ${running ? "on" : ""}"></span><h2 style="margin:0;font-size:18px">${n}. ${this._esc(name)}</h2><span class="muted" style="font-size:13px">${this._esc(z.status)}</span></div>
-      <div class="zpage">
-        <div class="card"><h3>Shape</h3><div class="sub">Stored on the controller; head at centre, dashed ring = ${this._maxThrow().toFixed(1)} ft (this system's maximum throw), dotted line = the head's zero direction. If this outline is a mirror image of the same zone in the Irrigreen app, switch <b>Zone shapes</b> in Settings.</div>
-          <div style="display:flex;justify-content:center;margin:10px 0">${this._shapeSvg(s, 300)}</div>
-          ${row("Points", pts ? pts + " / " + MAX_POINTS : "—")}${row("Longest throw", maxR)}${row("Start angle", p && p.start_angle_deg != null ? p.start_angle_deg + "°" : "—")}${this._throwNote(s)}</div>
-        <div>
-          <div class="card" style="margin-bottom:12px"><h3>Settings</h3><div class="sub">From the controller (change them in the Irrigreen app for now).</div>
-            ${p ? row("Double coverage", p.double_coverage ? "On" : "Off") + row("Seeding", this._esc(this._seedText(p))) + row("Water adjust", p.water_adjust != null ? p.water_adjust : "—")
-              + row("Plant", this._esc(this._pretty(p.plant))) + row("Soil", this._esc(this._pretty(p.soil, "soil"))) + row("Sun", this._esc(this._pretty(p.sun, "sun")))
-              + row("Flow restrictor", p.has_flow_restrictor ? "Yes" : "No") : `<div class="muted" style="margin-top:8px">Zone settings not read yet (they refresh every 15 minutes).</div>`}</div>
-          ${this._controlCard(n)}
-          ${hide || !bars ? "" : `<div class="card" style="margin-bottom:12px"><h3>Irrigreen schedules</h3><div class="sub">Passes per controller schedule.</div><div class="revs" style="max-width:240px">${bars}</div></div>`}
-          ${this._runHistoryCard(n)}
-          <div class="card"><h3>Water usage</h3><div class="sub">Not measured yet — needs a flow figure per pass; arrives with the usage/cost work.</div></div>
-        </div>
-      </div>`;
+  _weekDays(n) {
+    const on = new Set(); for (const [i, d] of ((this._week || {}).days || []).entries()) if (d.runs.some((r) => r.zone === n)) on.add(i);
+    return on;
+  }
+  _nextRun(n) {
+    const now = Date.now();
+    for (const d of ((this._week || {}).days || [])) for (const r of d.runs) if (r.zone === n && Date.parse(r.start) + r.seconds * 1000 > now) return r;
+    return null;
+  }
+  _clock(ms) { return new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }); }
+  _whenText(iso) {
+    const t = new Date(iso), today = new Date(); const same = t.toDateString() === today.toDateString();
+    return (same ? "today " : t.toLocaleDateString(undefined, { weekday: "short" }) + " ") + this._clock(t.getTime());
+  }
+  _mmss(sec) { sec = Math.max(0, Math.round(sec)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; }
+  // How far along zone n is: exact for runs Watershed started, estimated for the controller's own.
+  _runState(n) {
+    const d = this._data || {}, ar = d.active_run;
+    if (ar && ar.zone === n) {
+      const el = Date.now() / 1000 - ar.started, t = Math.min(0.999, Math.max(0.001, el / ar.seconds));
+      return { t, passes: Math.max(1, ar.passes || Math.round(ar.seconds / this._passSecs(n)) || 1), left: ar.seconds - el, finish: (ar.started + ar.seconds) * 1000, exact: true };
+    }
+    const zz = (d.zones || []).find((x) => x.zone === n);
+    if (!zz || !zz.is_running) return null;
+    const e = this._runEstimate(n), revs = Math.max(1, ...((zz.schedule_revs) || [1]));
+    return { t: e.pct == null ? 0.02 : Math.max(0.001, e.pct), passes: revs, left: e.tot ? e.tot - e.el : null, finish: e.tot ? Date.now() + (e.tot - e.el) * 1000 : null, exact: false };
+  }
+  _zonesList() {
+    const d = this._data; if (!d) return `<div class="tiles">${[1, 2].map(() => `<div class="tile" style="cursor:default"></div>`).join("")}</div>`;
+    const c = this._control();
+    const note = !c.enabled ? `<span class="xchip c-off">Control off · turn it on in the integration's options</span>` : c.dry_run ? `<span class="xchip c-tier" style="cursor:default">Dry run · commands are logged, not sent</span>` : "";
+    const r = d.restrictions || {};
+    const rnote = r.in_force ? (r.today_allowed ? `${this._esc(r.name)} allows watering today` : `${this._esc(r.name)}: no watering today`) : "";
+    return `<div class="ph"><div><h2>Zones</h2><div class="sub">Each head prints its zone shape, pass by pass. Squares show the days it waters this week.</div></div>
+        <div class="row" style="display:flex;gap:10px;align-items:center"><span class="sub" style="color:var(--sub);font-size:13px">${rnote}</span>${note}</div></div>
+      <div class="tiles">${d.zones.map((z) => `<div class="tile" data-zone="${z.zone}" id="tile${z.zone}"></div>`).join("")}</div>${this._ctlMsgHtml()}`;
+  }
+  _ctlMsgHtml() { return `<div id="ctlmsg">${this._ctlMsg ? `<div class="${this._ctlMsg.ok ? "note" : "warn"}" style="margin-top:12px">${this._esc(this._ctlMsg.text)}</div>` : ""}</div>`; }
+  _tileState(n) {
+    const rs = this._runState(n), m = this._zoneMeta(n), nx = this._nextRun(n);
+    return { rs, m, nx, key: JSON.stringify([!!rs, m.name, m.z.status, nx && nx.start, [...this._weekDays(n)], this._control().enabled, this._sheet ? 1 : 0]) };
+  }
+  _tileInner(n, st) {
+    const { rs, m, nx } = st, sh = this._pfShape(n), ctl = this._control().enabled;
+    const art = `<div class="art" data-art="${n}">${sh ? PF.svg(sh, rs ? rs.t : 0, rs ? rs.passes : 1, { id: "t" + n }) : `<svg viewBox="0 0 170 170" width="170" height="170"><rect width="170" height="170" rx="12" fill="#111920"/><text x="85" y="90" text-anchor="middle" font-size="11" fill="#5d6f7c">no shape yet</text></svg>`}</div>`;
+    const days = DAYS(this._weekDays(n));
+    if (rs) return `${days}${art}<div class="tbody"><div class="zname">${n} · ${this._esc(m.name)}</div>
+        <div class="meta" style="color:var(--green);font-weight:600">Printing · pass <span class="num" data-pn="${n}"></span> of ${rs.passes}</div>
+        <div class="big"><span data-left="${n}">—</span> <small>left</small></div><div class="passes" data-pb="${n}"></div>
+        <div class="meta" data-fin="${n}"></div>
+        <div class="act"><button class="xbtn stop" style="flex:1" data-stop="1" ${ctl ? "" : "disabled"}>■ Stop</button></div></div>`;
+    const last = this._lastZoneRun(n);
+    return `${days}${art}<div class="tbody"><div class="zname">${n} · ${this._esc(m.name)}</div>
+        <div class="meta">${last ? "Idle · last ran " + last : "Idle"}<br>Typical pass ${this._mmss(this._passSecs(n))}${sh && !PF.full(sh) ? ` · ${Math.round(sh.span[1] - sh.span[0])}° arc` : ""}</div>
+        ${nx ? `<div class="meta" style="color:var(--blue)">Next ${this._whenText(nx.start)} (plan)</div>` : ""}
+        <div class="act"><button class="xbtn run" style="flex:1" data-run="${n}" ${ctl ? "" : "disabled title=\"Turn on watering control in the integration's options\""}>▶ Run…</button></div></div>`;
+  }
+  _lastZoneRun(n) {
+    const z = ((((this._data || {}).run_log || {}).zones) || {})[String(n)]; const r = z && z.recent && z.recent[0];
+    if (!r) return ""; const t = new Date(r.start); return isNaN(t) ? "" : t.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  }
+  // Fill/patch every tile. full=false: only the moving parts (art, countdown, pass bars).
+  _zonesLive(full) {
+    const root = this.shadowRoot, d = this._data; if (!d || this._tab !== "zones") return;
+    if (this._zonePage != null) { this._zoneDetailLive(); return; }
+    if (!root.getElementById("tile" + ((d.zones[0] || {}).zone))) { if (d.zones.length) this._renderBody(); return; }
+    this._tileKeys = this._tileKeys || {};
+    let any = false;
+    for (const z of d.zones) {
+      const el = root.getElementById("tile" + z.zone); if (!el) continue;
+      const st = this._tileState(z.zone);
+      if (this._tileKeys[z.zone] !== st.key) { el.innerHTML = this._tileInner(z.zone, st); this._tileKeys[z.zone] = st.key; this._wireTile(el); }
+      el.classList.toggle("running", !!st.rs);
+      if (st.rs) { any = true; this._patchRun(el, z.zone, st.rs); }
+    }
+    this._zonesTimer(any);
+  }
+  _patchRun(el, n, rs) {
+    const sh = this._pfShape(n), art = el.querySelector(`[data-art="${n}"]`);
+    if (sh && art) art.innerHTML = PF.svg(sh, rs.t, rs.passes, { id: "t" + n });
+    const done = Math.min(Math.floor(rs.t * rs.passes), rs.passes - 1), frac = rs.t * rs.passes - done;
+    const set = (sel, v, html) => { const x = el.querySelector(sel); if (x) x[html ? "innerHTML" : "textContent"] = v; };
+    set(`[data-pn="${n}"]`, done + 1);
+    set(`[data-left="${n}"]`, rs.left != null ? this._mmss(rs.left) : "—");
+    set(`[data-pb="${n}"]`, Array.from({ length: Math.min(rs.passes, 8) }, (_, i) => i < done ? '<i class="done"></i>' : i === done ? `<i class="cur" style="--f:${(frac * 100).toFixed(0)}%"></i>` : "<i></i>").join(""), true);
+    set(`[data-fin="${n}"]`, rs.finish ? `Finishes ${this._clock(rs.finish)}${rs.exact ? "" : " (estimate)"}` : "Estimating…");
+  }
+  _zonesTimer(on) {
+    if (on && !this._zTimer) this._zTimer = setInterval(() => this._zonesLive(false), 1000);
+    if (!on && this._zTimer) { clearInterval(this._zTimer); this._zTimer = null; }
+  }
+  _wireTile(el) {
+    el.querySelectorAll("[data-run]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); this._openRunSheet(+b.dataset.run); }));
+    el.querySelectorAll("[data-stop]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); this._stopAll(); }));
   }
   _wireZones() {
     const body = this.shadowRoot.getElementById("body"); if (!body) return;
-    body.querySelectorAll("[data-zone]").forEach((el) => el.addEventListener("click", () => { this._zonePage = parseInt(el.dataset.zone, 10); this._renderBody(); }));
+    this._tileKeys = {};
+    body.querySelectorAll(".tile[data-zone], [data-zlink]").forEach((el) => el.addEventListener("click", () => { this._zonePage = parseInt(el.dataset.zone || el.dataset.zlink, 10); this._renderBody(); }));
     const b = body.querySelector("[data-zback]"); if (b) b.addEventListener("click", () => { this._zonePage = null; this._renderBody(); });
-    body.querySelectorAll("[data-run]").forEach((el) => el.addEventListener("click", (ev) => { ev.stopPropagation(); this._runZone(parseInt(el.dataset.run, 10)); }));
-    const sb = body.querySelector("[data-stop]"); if (sb) sb.addEventListener("click", (ev) => { ev.stopPropagation(); this._stopAll(); });
+    body.querySelectorAll(".zhead [data-run]").forEach((el) => el.addEventListener("click", () => this._openRunSheet(+el.dataset.run)));
+    body.querySelectorAll(".zhead [data-stop]").forEach((el) => el.addEventListener("click", () => this._stopAll()));
+  }
+  _zoneDetail(n) {
+    if (!this._data) return `<div class="muted">Loading…</div>`;
+    const { z, p, s, name } = this._zoneMeta(n);
+    const row = (k, v) => `<div class="xkv"><span>${k}</span><span>${v}</span></div>`;
+    const pts = s && s.points ? s.points.length : 0, sh = this._pfShape(n);
+    const maxR = pts ? Math.max(...s.points.map((q) => q.dist_ft)).toFixed(1) + " ft" : "—";
+    const zones = this._data.zones.map((x) => x.zone);
+    const i = zones.indexOf(n), prev = i > 0 ? zones[i - 1] : null, next = i >= 0 && i < zones.length - 1 ? zones[i + 1] : null;
+    const pz = ((this._sched || {}).zones || {})[String(n)], nx = this._nextRun(n), wk = (this._week || {}).zones || [];
+    const g = wk.find((x) => x.zone === n);
+    return `<div style="display:flex;align-items:center;gap:12px;margin-bottom:10px"><button class="back" data-zback="1">← All zones</button><span style="flex:1"></span>
+        ${prev != null ? `<button class="back" data-zlink="${prev}">‹ Zone ${prev}</button>` : ""}${next != null ? `<button class="back" data-zlink="${next}">Zone ${next} ›</button>` : ""}</div>
+      <div class="ph zhead"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><h2>${n} · ${this._esc(name)}</h2><span class="xchip state" id="zdstate"></span>${DAYS(this._weekDays(n))}</div>
+        <span id="zdbtn"></span></div>
+      <div class="zpage">
+        <div class="card"><h3>Shape</h3><div class="sub">Stored on the controller · north is up. If it looks mirrored next to the Irrigreen app, switch <b>Zone shapes</b> in Settings.</div>
+          <div style="display:flex;justify-content:center;margin:10px 0" id="zdart">${sh ? PF.svg(sh, 0, 1, { W: 320, H: 280, id: "zd" }) : this._shapeSvg(s, 280)}</div>
+          ${row("Points", pts ? pts + " / " + MAX_POINTS : "—")}${row("Longest throw", maxR)}${row("Start angle", p && p.start_angle_deg != null ? p.start_angle_deg + "°" : "—")}${row("Pattern", sh ? (PF.full(sh) ? "Full circle" : Math.round(sh.span[1] - sh.span[0]) + "° arc") : "—")}${this._throwNote(s)}</div>
+        <div style="display:flex;flex-direction:column;gap:14px">
+          <div class="card"><h3>In the plan</h3>
+            ${pz && pz.passes ? row("Passes", `${g ? g.delivered + " of " : ""}${pz.passes} per ${(this._sched.period || "week")} · each ${this._mmss(pz.pass_seconds)}`) + row("Waters on", DAYS(this._weekDays(n))) + row("Next", nx ? this._whenText(nx.start) : "—")
+              : `<div class="sub" style="margin-top:6px">Not in the plan yet. Add passes for it on the Plan tab.</div>`}</div>
+          ${this._runHistoryCard(n)}
+          <div class="card"><h3>Controller settings</h3><div class="sub">Read from the controller. Change these in the Irrigreen app for now.</div>
+            ${p ? `<div class="grid2" style="gap:0 28px;margin-top:6px"><div>${row("Plant", this._esc(this._pretty(p.plant)))}${row("Soil", this._esc(this._pretty(p.soil, "soil")))}${row("Sun", this._esc(this._pretty(p.sun, "sun")))}${row("Flow restrictor", p.has_flow_restrictor ? "Yes" : "No")}</div>
+              <div>${row("Water adjust", p.water_adjust != null ? Math.round(p.water_adjust * 100) + "%" : "—")}${row("Double coverage", p.double_coverage ? "On" : "Off")}${row("Seeding", this._esc(this._seedText(p)))}</div></div>`
+              : `<div class="muted" style="margin-top:8px">Zone settings not read yet (they refresh every 15 minutes).</div>`}</div>
+        </div>
+      </div>${this._ctlMsgHtml()}`;
+  }
+  _zoneDetailLive() {
+    const n = this._zonePage, r = this.shadowRoot, rs = this._runState(n), ctl = this._control().enabled;
+    const st = r.getElementById("zdstate"), btn = r.getElementById("zdbtn"); if (!st) return;
+    st.textContent = rs ? "● Printing" : "Idle"; st.className = "xchip state " + (rs ? "c-live" : "c-idle");
+    const want = rs ? "stop" : "run";
+    if (btn.dataset.k !== want + ctl) {
+      btn.dataset.k = want + ctl;
+      btn.innerHTML = rs ? `<button class="xbtn stop" data-stop="1" ${ctl ? "" : "disabled"}>■ Stop</button>` : `<button class="xbtn run" data-run="${n}" ${ctl ? "" : "disabled title=\"Turn on watering control in the integration's options\""}>▶ Run…</button>`;
+      this._wireTile(btn);
+    }
+    const sh = this._pfShape(n), art = r.getElementById("zdart");
+    if (sh && art && (rs || art.dataset.run === "1")) { art.innerHTML = PF.svg(sh, rs ? rs.t : 0, rs ? rs.passes : 1, { W: 320, H: 280, id: "zd" }); art.dataset.run = rs ? "1" : "0"; }
+    this._zonesTimer(!!rs);
+  }
+
+  /* ---------- plan data shared by Zones and Plan ---------- */
+  async _loadPlanData(force) {
+    if (!this._hass) return;
+    if (!force && this._planAt && Date.now() - this._planAt < 60000) return;
+    this._planAt = Date.now();
+    const ws = (type, extra) => this._hass.connection.sendMessagePromise(Object.assign({ type }, extra || {}));
+    if (!this._planDirty) {        // never overwrite edits the user hasn't saved yet
+      try { this._sched = (await ws("watershed/get_schedule")).schedule; } catch (e) { this._sched = this._sched || JSON.parse(JSON.stringify(DEFAULT_SCHED)); }
+    }
+    try { this._week = await ws("watershed/schedule_week"); } catch (e) { this._week = null; }
+    try { this._preview = await ws("watershed/schedule_preview"); } catch (e) { this._preview = null; }
+    try { this._restr = await ws("watershed/get_restrictions"); } catch (e) { this._restr = this._restr || null; }
+    if (this._tab === "zones") { if (this._zonePage != null) this._renderBody(); else { this._tileKeys = {}; this._zonesLive(true); } }
+    else if (this._tab === "plan") this._renderBody();
   }
 
   /* ---------- watering control (gated; see control.py) ---------- */
   _control() { return (this._data && this._data.control) || { status: "disabled", enabled: false, dry_run: true }; }
-  _controlBadge() {
-    const c = this._control();
-    const map = { disabled: ["Control off", "#8CA0AD", "#13241c", "#1d3a2c"],
-                  "dry-run": ["Dry run", "#f2c879", "#2a2214", "#5a4520"],
-                  live: ["Live", "#52d07a", "#132a16", "#1d5c43"] };
-    const [label, col, bg, bd] = map[c.status] || map.disabled;
-    return `<span class="pill" style="margin-left:8px;color:${col};background:${bg};border-color:${bd}">${label}</span>`;
+
+  /* Run sheet: choose how long (passes or minutes), see when it finishes, whether the
+     active restriction allows it, and how it counts toward the plan. */
+  _openRunSheet(n) {
+    const ps = this._passSecs(n), pz = ((this._sched || {}).zones || {})[String(n)];
+    this._sheet = { n, mode: "passes", passes: Math.max(1, Math.min(3, (pz && pz.passes) || 2)), minutes: Math.round(ps * 2 / 60), check: null, err: null, busy: false };
+    this._renderSheet(); this._checkSheet();
   }
-  _controlCard(n) {
-    const c = this._control();
-    const msg = this._ctlMsg ? `<div class="${this._ctlMsg.ok ? "note" : "warn"}" style="margin-top:8px">${this._esc(this._ctlMsg.text)}</div>` : "";
-    let inner;
-    if (!c.enabled) {
-      inner = `<div class="muted" style="margin-top:8px">Watering control is off. Turn it on in the integration's options (Settings → Devices &amp; Services → Watershed → Configure), then reload.</div>`;
-    } else {
-      const dry = c.dry_run ? `<div class="warn" style="margin:8px 0">Dry run: commands are logged in Home Assistant, not sent to the controller. Clear <b>Dry run</b> in options to go live.</div>` : "";
-      const dis = this._ctlBusy ? "disabled" : "";
-      inner = `${dry}<div style="display:flex;gap:8px;margin-top:8px">
-        <button class="b save" data-run="${n}" ${dis}>Run now</button>
-        <button class="b" data-stop="1" style="border-color:#512;color:#f6a" ${dis}>Stop</button></div>`;
-    }
-    return `<div class="card" style="margin-bottom:12px"><h3>Control${this._controlBadge()}</h3>
-      <div class="sub">Run or stop this zone on the controller over your LAN.</div>${inner}${msg}</div>`;
+  _sheetSeconds() { const s = this._sheet; return s.mode === "passes" ? s.passes * this._passSecs(s.n) : s.minutes * 60; }
+  _sheetPasses() { const s = this._sheet; return s.mode === "passes" ? s.passes : Math.floor(s.minutes * 60 / this._passSecs(s.n)); }
+  async _checkSheet() {
+    const s = this._sheet; if (!s) return;
+    try { s.check = await this._hass.connection.sendMessagePromise({ type: "watershed/check_manual", seconds: this._sheetSeconds() }); } catch (e) { s.check = null; }
+    if (this._sheet === s) this._renderSheet();
   }
-  async _runZone(n) {
-    this._ctlBusy = true; this._ctlMsg = null; this._renderBody();
+  _renderSheet() {
+    const r = this.shadowRoot; let m = r.getElementById("sheet");
+    const s = this._sheet; if (!s) { if (m) m.remove(); return; }
+    if (!m) { m = document.createElement("div"); m.id = "sheet"; m.className = "modal"; r.appendChild(m); }
+    const n = s.n, name = this._zoneMeta(n).name, ps = this._passSecs(n), sh = this._pfShape(n), secs = this._sheetSeconds();
+    const fin = Date.now() + secs * 1000, typ = ((this._sched || {}).zones || {})[String(n)];
+    const opts = s.mode === "passes" ? [1, 2, 3].map((k) => `<button class="pc ${s.passes === k ? "on" : ""}" data-pp="${k}"><b>${k}</b><span>${this._mmss(k * ps)}${typ && typ.passes === k ? " · plan" : ""}</span></button>`).join("")
+        + `<div class="pc ${s.passes > 3 ? "on" : ""}" style="cursor:default"><div class="step" style="border:0"><button data-pd="-1">−</button><span>${s.passes}</span><button data-pd="1">+</button></div><span>custom</span></div>`
+      : [5, 10, 15, 20].map((k) => `<button class="pc ${s.minutes === k ? "on" : ""}" data-pm="${k}"><b>${k}</b><span>min</span></button>`).join("");
+    const c = s.check, tierOk = !c || c.allowed;
+    const chk = !c ? `<span class="sub">Checking…</span>` : c.tier ? (c.allowed ? `<span class="ok">✓ Allowed by ${this._esc(c.tier)}</span>` : `<span class="bad">${this._esc(c.reason)}</span>`) : `<span class="ok">✓ No restriction in force</span>`;
+    const g = (((this._week || {}).zones) || []).find((x) => x.zone === n), np = this._sheetPasses();
+    const effect = typ && typ.passes ? `Counts ${np} pass${np === 1 ? "" : "es"} toward this ${(this._sched.period || "week")}'s ${typ.passes}${g ? ` (${g.delivered} done)` : ""}; the plan waters less to match.` : "Not in the plan, so the plan is unchanged.";
+    // a day bar from midnight to midnight: allowed hours (if a tier is in force) and this run
+    const prog = this._restr && this._restr.program, tier = prog && (this._data.restrictions || {}).in_force && prog.tiers.find((t) => t.id === prog.active);
+    const now = new Date(), pct = (h) => (h / 24 * 100).toFixed(2) + "%", hNow = now.getHours() + now.getMinutes() / 60;
+    const wins = tier ? tier.windows.map((w) => { const a = this._hrs(w.start), b = this._hrs(w.end); return `<div class="win" style="left:${pct(a)};width:${pct(b - a)}"></div>`; }).join("") : "";
+    m.innerHTML = `<div class="sheet" role="dialog" aria-label="Run ${this._esc(name)}">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start"><div><div style="font-size:18px;font-weight:700">Run ${this._esc(name)}</div>
+        <div class="sub" style="color:var(--sub);font-size:13px;margin-top:2px">Zone ${n}${sh && !PF.full(sh) ? ` · ${Math.round(sh.span[1] - sh.span[0])}° arc` : ""} · stored shape</div></div><button class="xbtn ghost sm" data-x="1">✕</button></div>
+      <div style="display:grid;grid-template-columns:240px 1fr;gap:22px;margin-top:18px">
+        <div style="text-align:center">${sh ? PF.svg(sh, 0, 1, { W: 240, H: 240, id: "rs" }) : ""}<div class="sub" style="color:var(--sub);margin-top:6px">${s.mode === "passes" ? `Prints this shape <b style="color:var(--ink)">${s.passes}×</b>` : `About ${(secs / ps).toFixed(1)} prints`}</div></div>
+        <div><div class="xseg"><button class="${s.mode === "passes" ? "on" : ""}" data-mode="passes">Passes</button><button class="${s.mode === "minutes" ? "on" : ""}" data-mode="minutes">Minutes</button></div>
+          <div style="display:flex;gap:10px;margin-top:12px">${opts}</div>
+          <div class="well" style="margin-top:16px">
+            <div class="xkv"><span>Duration</span><span class="num"><b>${this._mmss(secs)}</b>${s.mode === "passes" ? ` (${s.passes} × ${this._mmss(ps)})` : ""}</span></div>
+            <div class="xkv"><span>Finishes</span><span class="num">${this._clock(fin)}</span></div>
+            <div class="xkv"><span>Restrictions</span>${chk}</div>
+            <div class="tl">${wins}<div class="blk" style="left:${pct(hNow)};width:max(6px,${pct(secs / 3600)})"></div><div class="now" style="left:${pct(hNow)}"></div></div>
+            <div class="ax"><span style="left:0;transform:none">12a</span><span style="left:25%">6a</span><span style="left:50%">noon</span><span style="left:75%">6p</span><span style="left:100%;transform:translateX(-100%)">12a</span></div>
+            <div class="xkv" style="margin-top:6px"><span>Plan effect</span><span style="text-align:right">${effect}</span></div>
+          </div>
+          ${s.err ? `<div class="warn" style="margin-top:12px">${this._esc(s.err)}</div>` : ""}
+          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px">
+            <button class="xbtn" data-x="1">Cancel</button>
+            ${tierOk ? `<button class="xbtn go" data-go="0" ${s.busy ? "disabled" : ""}>▶ Start · ${this._mmss(secs)}</button>`
+              : `<button class="xbtn stop" data-go="1" ${s.busy ? "disabled" : ""}>Run anyway</button>`}</div>
+        </div></div></div>`;
+    m.onclick = (e) => { if (e.target === m) this._closeSheet(); };
+    m.querySelectorAll("[data-x]").forEach((b) => b.addEventListener("click", () => this._closeSheet()));
+    m.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => { s.mode = b.dataset.mode; this._renderSheet(); this._checkSheet(); }));
+    m.querySelectorAll("[data-pp]").forEach((b) => b.addEventListener("click", () => { s.passes = +b.dataset.pp; this._renderSheet(); this._checkSheet(); }));
+    m.querySelectorAll("[data-pd]").forEach((b) => b.addEventListener("click", () => { s.passes = Math.max(1, Math.min(12, s.passes + +b.dataset.pd)); this._renderSheet(); this._checkSheet(); }));
+    m.querySelectorAll("[data-pm]").forEach((b) => b.addEventListener("click", () => { s.minutes = +b.dataset.pm; this._renderSheet(); this._checkSheet(); }));
+    m.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => this._startSheet(b.dataset.go === "1")));
+  }
+  _hrs(t) { const [h, mm] = String(t).split(":").map(Number); return h + mm / 60; }
+  _closeSheet() { this._sheet = null; this._renderSheet(); this._tileKeys = {}; this._zonesLive(true); }
+  async _startSheet(override) {
+    const s = this._sheet; if (!s || s.busy) return;
+    s.busy = true; s.err = null; this._renderSheet();
     try {
-      const r = await this._hass.connection.sendMessagePromise({ type: "watershed/run_zone", zone: n });
-      const how = r.accepted ? "sent to the controller" : (r.detail === "dry-run" ? "logged (dry run)" : "not accepted" + (r.detail ? " — " + r.detail : ""));
-      this._ctlMsg = { ok: !!(r.accepted || r.detail === "dry-run"), text: `Zone ${n}: run ${how}.` };
-    } catch (e) { this._ctlMsg = { ok: false, text: this._wsErr(e) }; }
-    this._ctlBusy = false; this._renderBody();
+      const r = await this._hass.connection.sendMessagePromise({ type: "watershed/run_zone", zone: s.n, seconds: Math.round(this._sheetSeconds()), passes: this._sheetPasses(), override: !!override });
+      this._ctlMsg = { ok: true, text: `${this._zoneMeta(s.n).name}: started for ${this._mmss(r.seconds)}${r.dry_run ? " (dry run: logged, not sent)" : ""}.` };
+      this._sheet = null; this._renderSheet();
+      setTimeout(() => this._refresh(), 800); this._loadPlanData(true);
+    } catch (e) { s.busy = false; s.err = this._wsErr(e); this._renderSheet(); }
+    const cm = this.shadowRoot.getElementById("ctlmsg"); if (cm) cm.outerHTML = this._ctlMsgHtml();
   }
   async _stopAll() {
-    this._ctlBusy = true; this._ctlMsg = null; this._renderBody();
+    const btn = this.shadowRoot.getElementById("stopall"); if (btn) btn.disabled = true;
     try {
       const r = await this._hass.connection.sendMessagePromise({ type: "watershed/stop" });
       this._ctlMsg = { ok: !!(r.accepted || r.detail === "dry-run"),
         text: r.detail === "dry-run" ? "Stop logged (dry run)." : (r.accepted ? "Stop sent to the controller." : "Stop not accepted" + (r.detail ? " — " + r.detail : "")) };
     } catch (e) { this._ctlMsg = { ok: false, text: this._wsErr(e) }; }
-    this._ctlBusy = false; this._renderBody();
+    const cm = this.shadowRoot.getElementById("ctlmsg"); if (cm) cm.outerHTML = this._ctlMsgHtml();
+    setTimeout(() => this._refresh(), 800);
   }
   _wsErr(e) {
     if (e && e.code === "control_disabled") return e.message || "Watering control is off — enable it in the integration's options.";
@@ -524,107 +862,296 @@ class WatershedPanel extends HTMLElement {
   }
 
   /* ---------- watering plan (scheduling config; see plan.py) ---------- */
-  async _loadSchedule() {
-    try { const r = await this._hass.connection.sendMessagePromise({ type: "watershed/get_schedule" }); this._sched = r.schedule; }
-    catch (e) { this._sched = JSON.parse(JSON.stringify(DEFAULT_SCHED)); }
-    await this._loadPreview();
-    if (this._tab === "plan") this._renderBody();
-  }
   async _loadPreview() {
     try { this._preview = await this._hass.connection.sendMessagePromise({ type: "watershed/schedule_preview" }); }
     catch (e) { this._preview = null; }
   }
   _sec(s) { s = Math.max(0, Math.round(s)); const m = Math.floor(s / 60); return m + ":" + String(s % 60).padStart(2, "0"); }
   _hm(iso) { return iso && iso.length >= 16 ? iso.slice(11, 16) : (iso || ""); }
+  _fmt12(hhmm) { const [h, m] = String(hhmm).split(":").map(Number); return `${h % 12 || 12}${m ? ":" + String(m).padStart(2, "0") : ""} ${h < 12 ? "AM" : "PM"}`; }
+  _winText(ws) { return (ws || []).map((w) => `${this._fmt12(w.start)}–${this._fmt12(w.end)}`).join(" · ") || "none"; }
   _planPage() {
-    if (!this._data) return `<div class="muted">Loading...</div>`;
-    if (!this._sched) { this._loadSchedule(); return `<div class="muted">Loading plan...</div>`; }
-    const s = this._sched, a = s.allowed || {};
-    const per = (p, l) => `<label style="margin-right:14px"><input type="radio" name="period" value="${p}" ${s.period === p ? "checked" : ""}> ${l}</label>`;
+    if (!this._data || !this._sched) return `<div class="ph"><div><h2>Plan</h2><div class="sub">Loading…</div></div></div><div class="card" style="height:300px"></div>`;
+    const s = this._sched, r = this._data.restrictions || {}, f = (this._preview || {}).forecast;
+    const week = (this._week || {}).days || [];
+    const DC = ["--mon", "--tue", "--wed", "--thu", "--fri", "--sat", "--sun"], short = (nm) => this._esc(String(nm || "").split(" ")[0]);
+    const days = week.map((d, i) => {
+      const dt = new Date(d.date + "T12:00"), nm = dt.toLocaleDateString(undefined, { weekday: "short" }), dn = dt.getDate();
+      const isT = d.date === this._localDate(), mins = d.runs.reduce((a, x) => a + x.seconds / 60, 0);
+      if (!d.allowed) return `<div class="day off"><div class="dname">${nm}</div><div class="dnum">${dn}</div><div class="stack"><div class="noh">no watering</div></div><div class="dpill">${r.in_force ? "not allowed" : "no windows"}</div></div>`;
+      const per = {}; for (const x of d.runs) per[x.zone] = (per[x.zone] || 0) + x.seconds;
+      const bars = Object.entries(per).map(([z, sec]) => `<div class="zbar" style="height:${Math.max(14, Math.min(120, sec / 60 * 2.4)).toFixed(0)}px">${short(this._zoneMeta(+z).name)} ${this._sec(sec)}</div>`).join("");
+      return `<div class="day ${isT ? "today" : ""} ${d.past ? "off" : ""}" style="--dc:var(${DC[i]})"><div class="dname">${nm}</div><div class="dnum">${dn}</div>
+        <div class="stack">${bars || `<div class="noh">${d.past ? "" : "nothing owed"}</div>`}</div><div class="dpill">${isT ? "today · " : ""}${d.past ? "past" : Math.round(mins) + " min"}</div></div>`;
+    }).join("");
+    const td = week.find((d) => d.date === this._localDate());
+    const tonight = td && td.allowed ? this._dayTimeline(td) : `<div class="sub" style="color:var(--sub);margin-top:8px">${td ? "No watering allowed today." : "No plan yet."}</div>`;
+    const zrows = this._data.zones.map((z) => { const zc = (s.zones || {})[String(z.zone)] || {};
+      const pri = zc.priority || 0;
+      return `<div class="zl" data-zrow="${z.zone}"><span>${z.zone} · ${this._esc(zc.name || this._zoneMeta(z.zone).name)}</span>
+        <span class="step"><button data-zstep="-1">−</button><span data-zp>${zc.passes || 0}</span><button data-zstep="1">+</button></span>
+        <span><input type="number" min="0.5" max="60" step="0.5" data-zmin value="${zc.pass_seconds ? +(zc.pass_seconds / 60).toFixed(2) : 5}" style="width:64px"> min</span>
+        <span><select data-zpri><option value="-1" ${pri < 0 ? "selected" : ""}>High</option><option value="0" ${pri === 0 ? "selected" : ""}>Normal</option><option value="1" ${pri > 0 ? "selected" : ""}>Low</option></select></span></div>`; }).join("");
+    const a = s.allowed || {};
     const ruleOpts = RULE_LABELS.map(([v, l]) => `<option value="${v}" ${a.rule === v ? "selected" : ""}>${l}</option>`).join("");
-    const wd = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((n, i) => `<label style="margin-right:10px"><input type="checkbox" data-wd="${i}" ${(a.weekdays || []).includes(i) ? "checked" : ""}> ${n}</label>`).join("");
-    const wdBlock = a.rule === "weekdays" ? `<div style="margin-top:8px">${wd}</div>` : "";
-    const ivBlock = a.rule === "interval" ? `<div style="margin-top:8px">Every <input type="number" id="interval" min="1" value="${a.interval || 1}" style="width:60px"> days, starting <input type="date" id="anchor" value="${a.anchor || ""}"></div>` : "";
-    const wins = (s.windows || []).map((w, i) => `<div class="winrow" data-wi="${i}" style="display:flex;gap:8px;align-items:center;margin-top:6px"><input type="time" data-wstart value="${w.start}"><span class="muted">to</span><input type="time" data-wend value="${w.end}"><button class="b" data-wdel="${i}" style="border-color:#512;color:#f6a">Remove</button></div>`).join("");
-    const zrows = this._data.zones.map((z) => { const zc = (s.zones || {})[String(z.zone)] || {}; const nm = zc.name || this._zoneMeta(z.zone).name;
-      return `<tr data-zrow="${z.zone}"><td style="padding:4px 8px 4px 0">${z.zone}. ${this._esc(nm)}</td>
-        <td style="padding:4px 8px"><input type="number" min="0" data-zf="passes" value="${zc.passes || 0}" style="width:60px"></td>
-        <td style="padding:4px 8px"><input type="number" min="0" step="5" data-zf="pass_seconds" value="${zc.pass_seconds || 0}" style="width:80px"></td>
-        <td style="padding:4px 8px"><input type="number" data-zf="priority" value="${zc.priority || 0}" style="width:60px"></td></tr>`; }).join("");
+    const wdOn = new Set(a.weekdays || []);
+    const wdPick = a.rule === "weekdays" ? `<div class="days" style="margin-top:8px;gap:5px">${DAY_KEYS.map((k, i) => `<i class="${wdOn.has(i) ? "y " + k : ""}" data-wdt="${i}" style="width:26px;height:26px;font-size:11px;cursor:pointer">${"MTWTFSS"[i]}</i>`).join("")}</div>` : "";
+    const ivPick = a.rule === "interval" ? `<div style="margin-top:8px;font-size:13px">Every <input type="number" id="interval" min="1" value="${a.interval || 1}" style="width:56px"> days from <input type="date" id="anchor" value="${a.anchor || ""}"></div>` : "";
+    const wins = (s.windows || []).map((w, i) => `<div class="wrow"><input type="time" data-ws="${i}" value="${w.start}"><span class="muted">to</span><input type="time" data-we="${i}" value="${w.end}"><button class="xbtn ghost sm" data-wdel="${i}" aria-label="Remove window">✕</button></div>`).join("");
     const ctl = this._control();
-    const gate = ctl.enabled ? "" : `<div class="warn" style="margin-bottom:12px">This plan is saved, but scheduled watering only runs once you enable watering control in the integration's options. Until then it's planning only.</div>`;
-    return `<h2 style="font-size:18px;margin:0 0 4px">Watering plan</h2>
-      <div class="note" style="margin:0 0 12px">Watershed waters in passes (one sweep of a head). Set how many passes each zone needs per period and how long one pass takes, the days watering is allowed, and the time windows. The plan finishes each window as close to its end as possible and carries anything unfinished to the next allowed day.</div>
+    const gate = ctl.enabled ? "" : `<div class="warn" style="margin-bottom:14px">The plan is saved and previewed, but it only waters once watering control is on in the integration's options.</div>`;
+    const tierNote = r.in_force ? `<div class="warn" style="margin:8px 0 0">${this._esc(r.name)} is in force, so it sets the days and hours. These apply whenever no restriction is.</div>` : "";
+    return `<div class="ph"><div><h2>Plan</h2><div class="sub">${week.length ? "Week of " + new Date(week[0].date + "T12:00").toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " · " : ""}${r.in_force ? this._esc(r.name) + " decides the days and hours" : "Your own days and hours"}</div></div>
+        ${f ? `<span class="xchip ${f.on_track ? "c-live" : "c-tier"}" style="cursor:default">${f.on_track ? "✓ On track" : "Short " + this._sec(f.short_seconds) + " this " + s.period}</span>` : ""}</div>
       ${gate}
-      <div class="zpage">
-        <div>
-          <div class="card" style="margin-bottom:12px"><h3>Period</h3><div class="sub">The cycle each zone's pass goal is counted over.</div>
-            <div style="margin-top:8px">${per("day", "Day")}${per("week", "Week")}${per("month", "Month")}</div></div>
-          <div class="card" style="margin-bottom:12px"><h3>Allowed days</h3><div class="sub">Watering restrictions.</div>
-            <div style="margin-top:8px"><select id="rule">${ruleOpts}</select></div>${wdBlock}${ivBlock}</div>
-          <div class="card"><h3>Time windows</h3><div class="sub">When watering may run on an allowed day.</div>${wins}
-            <button class="b" id="winadd" style="margin-top:8px">Add window</button></div>
-        </div>
-        <div>
-          <div class="card" style="margin-bottom:12px"><h3>Per-zone goals</h3><div class="sub">Passes per period, seconds per pass, and priority (lower runs first).</div>
-            <table style="margin-top:8px;border-collapse:collapse"><tr class="muted" style="font-size:12px"><td>Zone</td><td style="padding:0 8px">Passes</td><td style="padding:0 8px">Sec/pass</td><td style="padding:0 8px">Priority</td></tr>${zrows}</table></div>
-          <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><button class="b save" id="plansave">${this._planMsg || "Save plan"}</button></div>
-          ${this._previewPanel()}
-        </div>
+      <div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline"><h3>This week</h3><span class="sub">Bar height = minutes that day</span></div><div class="week">${days || ""}</div></div>
+      <div class="card" style="margin-top:14px"><div style="display:flex;justify-content:space-between;align-items:baseline"><h3>Today</h3><span class="sub">Runs are packed to finish at the end of each window</span></div>${tonight}</div>
+      <div class="grid2" style="margin-top:14px">
+        <div class="card"><h3>Zones</h3><div class="sub">Passes per ${s.period}. The plan spreads them across allowed days; high priority goes first.</div>
+          <div style="margin-top:8px"><div class="zl h"><span>Zone</span><span>Passes</span><span>Pass length</span><span>Priority</span></div>${zrows}</div></div>
+        <div class="card"><h3>Your own limits</h3><div class="sub">Used when no restriction tier is in force.</div>${tierNote}
+          <div class="opt" style="margin-top:6px"><div><b>Watering windows</b><div class="sub">${this._winText(s.windows)}</div></div><button class="xbtn sm" id="winadd">＋ Add</button></div>
+          <div class="wlist">${wins}</div>
+          <div class="opt"><div><b>Allowed days</b>${wdPick}${ivPick}</div><select id="rule">${ruleOpts}</select></div>
+          <div class="opt"><div><b>Goal period</b><div class="sub">Passes are counted per period; unfinished ones carry forward within it</div></div>
+            <div class="xseg">${["day", "week", "month"].map((p) => `<button class="${s.period === p ? "on" : ""}" data-per="${p}">${p[0].toUpperCase() + p.slice(1)}</button>`).join("")}</div></div>
+          <div style="display:flex;justify-content:flex-end;align-items:center;gap:10px;margin-top:8px"><span class="sub" id="planmsg">${this._planMsg || (this._planDirty ? "Unsaved changes" : "")}</span><button class="xbtn go" id="plansave">Save plan</button></div></div>
       </div>`;
   }
-  _previewPanel() {
-    const p = this._preview; if (!p) return `<div class="card"><h3>Preview</h3><div class="muted" style="margin-top:8px">Save the plan to see today's schedule.</div></div>`;
-    const f = p.forecast;
-    const status = f.on_track ? `<span class="pill run" style="margin-left:8px">On track</span>` : `<span class="pill err" style="margin-left:8px">Short ${this._sec(f.short_seconds)}</span>`;
-    const wins = p.windows_today.length ? p.windows_today.map((w) => `${this._hm(w.start)}–${this._hm(w.end)}`).join(", ") : (p.allowed_today ? "none left today" : "not an allowed day");
-    const rows = p.assignments.length ? p.assignments.map((a) => `<div class="kv"><span>${this._hm(a.start)} · Zone ${a.zone} ${this._esc(a.name)}</span><span>${this._sec(a.seconds)}</span></div>`).join("")
-      : `<div class="muted" style="margin-top:8px">Nothing scheduled in the remaining windows today.</div>`;
-    const carry = p.carry_passes ? `<div class="sub" style="margin-top:8px">${p.carry_passes} pass${p.carry_passes === 1 ? "" : "es"} carry to the next allowed day.</div>` : "";
-    return `<div class="card"><h3>Today${status}</h3><div class="sub">Windows today: ${this._esc(wins)}.</div><div style="margin-top:8px">${rows}</div>${carry}</div>`;
-  }
-  _collectPlan() {
-    const r = this.shadowRoot.getElementById("body"); const q = (s) => r.querySelector(s), qa = (s) => Array.from(r.querySelectorAll(s));
-    const period = (q('input[name="period"]:checked') || {}).value || "week";
-    const rule = (q("#rule") || {}).value || "all";
-    const weekdays = qa("[data-wd]").filter((c) => c.checked).map((c) => parseInt(c.dataset.wd, 10));
-    const interval = parseInt(((q("#interval") || {}).value) || "1", 10);
-    const anchor = ((q("#anchor") || {}).value) || null;
-    const windows = qa(".winrow").map((row) => ({ start: row.querySelector("[data-wstart]").value, end: row.querySelector("[data-wend]").value }));
-    const zones = {};
-    qa("[data-zrow]").forEach((tr) => { const z = tr.dataset.zrow; const g = (f) => (tr.querySelector(`[data-zf="${f}"]`) || {}).value;
-      const prev = (this._sched.zones || {})[z] || {};
-      zones[z] = { name: prev.name || this._zoneMeta(parseInt(z, 10)).name, passes: parseInt(g("passes") || "0", 10), pass_seconds: parseFloat(g("pass_seconds") || "0"), priority: parseInt(g("priority") || "0", 10) };
-    });
-    return { period, allowed: { rule, weekdays, interval, anchor }, windows, zones };
+  _localDate(d) { d = d || new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
+  // One mini timeline per window (widths proportional), runs placed inside, "now" marked.
+  _dayTimeline(day) {
+    const now = new Date(), nowH = now.getHours() + now.getMinutes() / 60, DC = ["--mon", "--tue", "--wed", "--thu", "--fri", "--sat", "--sun"];
+    const dc = DC[(new Date(day.date + "T12:00").getDay() + 6) % 7];
+    const tot = day.windows.reduce((a, w) => a + (this._hrs(w.end) - this._hrs(w.start)), 0) || 1;
+    const blocks = day.windows.map((w) => {
+      const a = this._hrs(w.start), b = this._hrs(w.end), len = b - a, X = (h) => ((h - a) / len * 100).toFixed(2) + "%";
+      // back-to-back passes of the same zone read as one block
+      const runs = [];
+      for (const x of day.runs) { const h = this._hrs(this._hm(x.start)); if (!(h >= a - 1e-6 && h < b)) continue;
+        const last = runs[runs.length - 1];
+        if (last && last.zone === x.zone && Math.abs(this._hrs(this._hm(last.start)) + last.seconds / 3600 - h) < 1 / 120) { last.seconds += x.seconds; last.n++; }
+        else runs.push({ zone: x.zone, start: x.start, seconds: x.seconds, n: 1 }); }
+      const ticks = []; for (let h = Math.ceil(a); h <= Math.floor(b); h++) ticks.push(h);
+      return `<div style="flex:${len / tot} 1 0;min-width:140px"><div class="tl tall"><div class="win" style="left:0;width:100%"><span>Allowed ${this._fmt12(w.start)}–${this._fmt12(w.end)}</span></div>
+          ${runs.map((x) => { const h = this._hrs(this._hm(x.start)); return `<div class="run" style="left:${X(h)};width:calc(${(x.seconds / 3600 / len * 100).toFixed(2)}% - 2px);background:var(${dc})" title="${this._esc(this._zoneMeta(x.zone).name)} \u00b7 ${x.n} pass${x.n > 1 ? "es" : ""} \u00b7 ${this._sec(x.seconds)}">${this._esc(String(this._zoneMeta(x.zone).name).split(" ")[0])}${x.n > 1 ? " \u00d7" + x.n : ""}</div>`; }).join("")}
+          ${nowH >= a && nowH <= b ? `<div class="now" style="left:${X(nowH)}"></div>` : ""}</div>
+        <div class="ax">${ticks.map((h) => `<span style="left:${X(h)}">${this._fmt12(`${h}:00`)}</span>`).join("")}</div></div>`;
+    }).join("");
+    const grp = []; for (const x of day.runs) { const g = grp[grp.length - 1]; if (g && g.zone === x.zone) g.n++; else grp.push({ zone: x.zone, start: x.start, n: 1 }); }
+    const list = grp.length ? grp.map((x) => `${this._fmt12(this._hm(x.start))} ${this._esc(this._zoneMeta(x.zone).name)}${x.n > 1 ? " \u00d7" + x.n : ""}`).join(" \u00b7 ") : "Nothing left to run today.";
+    return `<div style="display:flex;gap:14px;margin-top:12px">${blocks}</div><div class="sub" style="color:var(--sub);font-size:12px;margin-top:4px">${list}</div>`;
   }
   _wirePlan() {
     const body = this.shadowRoot.getElementById("body"); if (!body || !this._sched) return;
-    const rule = body.querySelector("#rule");
-    if (rule) rule.addEventListener("change", () => { this._sched = this._collectPlan(); this._renderBody(); });
-    const add = body.querySelector("#winadd");
-    if (add) add.addEventListener("click", () => { this._sched = this._collectPlan(); (this._sched.windows = this._sched.windows || []).push({ start: "20:00", end: "22:00" }); this._renderBody(); });
-    body.querySelectorAll("[data-wdel]").forEach((b) => b.addEventListener("click", () => { this._sched = this._collectPlan(); this._sched.windows.splice(parseInt(b.dataset.wdel, 10), 1); this._renderBody(); }));
-    const save = body.querySelector("#plansave");
-    if (save) save.addEventListener("click", () => this._savePlan());
+    const s = this._sched, dirty = () => { this._planDirty = true; this._planMsg = ""; const m = body.querySelector("#planmsg"); if (m) m.textContent = "Unsaved changes"; };
+    s.zones = s.zones || {};
+    const zc = (z) => (s.zones[z] = s.zones[z] || { name: this._zoneMeta(+z).name, passes: 0, pass_seconds: 300, priority: 0 });
+    body.querySelectorAll("[data-zrow]").forEach((row) => {
+      const z = row.dataset.zrow;
+      row.querySelectorAll("[data-zstep]").forEach((b) => b.addEventListener("click", () => { const c = zc(z); c.passes = Math.max(0, Math.min(30, (c.passes || 0) + +b.dataset.zstep)); row.querySelector("[data-zp]").textContent = c.passes; dirty(); }));
+      row.querySelector("[data-zmin]").addEventListener("input", (e) => { const v = parseFloat(e.target.value); if (v > 0) { zc(z).pass_seconds = Math.round(v * 60); dirty(); } });
+      row.querySelector("[data-zpri]").addEventListener("change", (e) => { zc(z).priority = +e.target.value; dirty(); });
+    });
+    body.querySelectorAll("[data-ws],[data-we]").forEach((inp) => inp.addEventListener("change", () => {
+      const i = +(inp.dataset.ws ?? inp.dataset.we); s.windows[i][inp.dataset.ws != null ? "start" : "end"] = inp.value; dirty(); }));
+    const rerender = () => { this._planDirty = true; this._planMsg = ""; this._renderBody(); };
+    body.querySelector("#winadd").addEventListener("click", () => { (s.windows = s.windows || []).push({ start: "20:00", end: "21:00" }); rerender(); });
+    body.querySelectorAll("[data-wdel]").forEach((b) => b.addEventListener("click", () => { s.windows.splice(+b.dataset.wdel, 1); rerender(); }));
+    body.querySelector("#rule").addEventListener("change", (e) => { s.allowed = Object.assign({ weekdays: [], interval: 1, anchor: null }, s.allowed, { rule: e.target.value }); rerender(); });
+    body.querySelectorAll("[data-wdt]").forEach((b) => b.addEventListener("click", () => { const i = +b.dataset.wdt, w = new Set(s.allowed.weekdays || []); w.has(i) ? w.delete(i) : w.add(i); s.allowed.weekdays = [...w].sort(); rerender(); }));
+    const iv = body.querySelector("#interval"); if (iv) iv.addEventListener("change", () => { s.allowed.interval = Math.max(1, parseInt(iv.value, 10) || 1); dirty(); });
+    const an = body.querySelector("#anchor"); if (an) an.addEventListener("change", () => { s.allowed.anchor = an.value || null; dirty(); });
+    body.querySelectorAll("[data-per]").forEach((b) => b.addEventListener("click", () => { s.period = b.dataset.per; rerender(); }));
+    body.querySelector("#plansave").addEventListener("click", () => this._savePlan());
   }
   async _savePlan() {
-    this._sched = this._collectPlan();
-    this._planMsg = "Saving..."; const b = this.shadowRoot.getElementById("plansave"); if (b) b.textContent = this._planMsg;
+    const m = () => this.shadowRoot.getElementById("planmsg");
+    this._planMsg = "Saving…"; if (m()) m().textContent = this._planMsg;
     try {
       const r = await this._hass.connection.sendMessagePromise({ type: "watershed/save_schedule", schedule: this._sched });
-      this._sched = r.schedule; this._planMsg = "Saved";
-      await this._loadPreview();
-    } catch (e) { this._planMsg = (e && e.code === "unauthorized") ? "Need admin to save" : "Save failed"; }
-    this._renderBody();
-    setTimeout(() => { this._planMsg = ""; if (this._tab === "plan") { const bb = this.shadowRoot.getElementById("plansave"); if (bb) bb.textContent = "Save plan"; } }, 2500);
+      this._sched = r.schedule; this._planMsg = "Saved"; this._planDirty = false;
+      await this._loadPlanData(true);
+    } catch (e) { this._planMsg = (e && e.code === "unauthorized") ? "Only admins can save the plan" : "Save failed"; if (m()) m().textContent = this._planMsg; return; }
+    setTimeout(() => { this._planMsg = ""; const x = m(); if (x && x.textContent === "Saved") x.textContent = ""; }, 2500);
+  }
+
+  /* ---------- restrictions: the user's town tiers (see restrictions.py) ---------- */
+  async _loadRestrictions() {
+    try { this._restr = await this._hass.connection.sendMessagePromise({ type: "watershed/get_restrictions" }); } catch (e) { this._restr = null; this._restrErr = this._wsErr(e); }
+    if (!this._rSel || !(this._restr && this._restr.program.tiers.some((t) => t.id === this._rSel))) this._rSel = this._restr && (this._restr.program.active || (this._restr.program.tiers[0] || {}).id) || null;
+    if (this._tab === "restrictions") { this._renderBody(); this._loadRPreview(); }
+  }
+  async _loadRPreview() {
+    if (!this._rSel) { this._rPrev = null; return; }
+    const sel = this._rSel;
+    try { this._rPrev = await this._hass.connection.sendMessagePromise({ type: "watershed/restrictions_preview", tier: sel }); } catch (e) { this._rPrev = null; }
+    const box = this.shadowRoot.getElementById("rprev"); if (box && this._rSel === sel) box.innerHTML = this._rPreviewInner();
+  }
+  _tierDaysThisWeek(t, prog) {
+    const out = new Set(), now = new Date(), mon = new Date(now); mon.setDate(now.getDate() - ((now.getDay() + 6) % 7));
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(mon); d.setDate(mon.getDate() + i); const dom = d.getDate();
+      const ok = { any: true, none: false, odd: dom % 2 === 1, even: dom % 2 === 0, weekdays: (t.weekdays || []).includes(i),
+        address: prog.address_parity ? (dom % 2 === 1) === (prog.address_parity === "odd") : false }[t.days];
+      if (ok) out.add(i);
+    }
+    return out;
+  }
+  _tierRule(t, prog) {
+    const D = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const days = { any: "Any day", none: "No automatic watering", odd: "Odd dates", even: "Even dates",
+      weekdays: (t.weekdays || []).map((i) => D[i]).join(", ") || "No days picked",
+      address: prog.address_parity ? `Odd/even by address (yours: ${prog.address_parity} dates)` : "Odd/even by address · set yours below" }[t.days];
+    const hrs = t.days === "none" ? "" : t.windows.length ? " · " + this._winText(t.windows) : " · any time";
+    const man = t.manual === "blocked" ? " · manual runs blocked" : t.manual === "any" ? " · manual runs always allowed" : "";
+    const cap = t.max_passes_per_day ? ` · max ${t.max_passes_per_day} pass${t.max_passes_per_day > 1 ? "es" : ""}/day` : "";
+    return days + hrs + cap + man;
+  }
+  _restrictionsPage() {
+    if (!this._restr) { this._loadRestrictions(); return `<div class="ph"><div><h2>Restrictions</h2><div class="sub">${this._restrErr ? this._esc(this._restrErr) : "Loading…"}</div></div></div>`; }
+    const prog = this._restr.program, st = this._restr.status || {}, tpl = this._restr.templates || [];
+    const clock = (t) => t.days === "none" ? "" : `<div><div class="clock">${(t.windows.length ? t.windows : [{ start: "00:00", end: "23:59" }]).map((w) => `<b style="left:${(this._hrs(w.start) / 24 * 100).toFixed(1)}%;width:${((this._hrs(w.end) - this._hrs(w.start)) / 24 * 100).toFixed(1)}%"></b>`).join("")}</div><div class="cax"><span>12a</span><span>6a</span><span>noon</span><span>6p</span><span>12a</span></div></div>`;
+    const tiers = prog.tiers.map((t) => `<div class="tier ${prog.active === t.id ? "on" : ""}" data-tier="${t.id}" style="--tc:${t.color}" tabindex="0">
+        <span class="sw"></span><div style="flex:1;min-width:0"><div class="tname">${this._esc(t.name)}${prog.active === t.id ? ` <span style="color:${t.color};font-size:11px;margin-left:6px">${st.in_force ? "IN FORCE" : "ACTIVE · OFF SEASON"}</span>` : ""}</div>
+        <div class="trule">${this._esc(this._tierRule(t, prog))}</div>
+        <div style="display:flex;gap:8px;align-items:center">${DAYS(this._tierDaysThisWeek(t, prog))}<span class="sub" style="font-size:11px;color:var(--faint)">this week</span></div>
+        ${t.note ? `<div class="sub" style="font-size:11px;color:var(--faint);margin-top:6px">${this._esc(t.note)}</div>` : ""}</div>
+        ${clock(t)}<button class="xbtn ghost sm" data-tedit="${t.id}" aria-label="Edit ${this._esc(t.name)}">✎</button></div>`).join("");
+    const none = `<div class="tier ${prog.active ? "" : "on"}" data-tier="" style="--tc:#35D0A5"><span class="sw"></span><div style="flex:1"><div class="tname">No restrictions${prog.active ? "" : ' <span style="color:var(--teal);font-size:11px;margin-left:6px">IN FORCE</span>'}</div><div class="trule" style="margin:2px 0 0">Your plan's own days and hours</div></div></div>`;
+    const season = prog.season;
+    const empty = prog.tiers.length ? "" : `<div class="well" style="margin-top:12px;font-size:13px">No tiers yet. Start from a template or add your town's levels one by one.</div>`;
+    const sel = prog.tiers.find((t) => t.id === this._rSel);
+    return `<div class="ph"><div><h2>Restrictions</h2><div class="sub">Your town's levels, set up once. Tap one when it's announced and the plan re-fits to its days and hours.</div></div>
+        <div style="display:flex;gap:8px;align-items:center"><select id="rtpl"><option value="">Start from a template…</option>${tpl.map((x) => `<option value="${x.id}">${this._esc(x.label)}</option>`).join("")}</select>
+        <button class="xbtn run" id="radd">＋ Add tier</button></div></div>
+      <div style="display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:14px">
+        <div class="card"><h3>Tiers</h3><div class="sub">Only one is in force at a time. Manual runs are checked against it too.</div>
+          ${none}${tiers}${empty}
+          <div style="margin-top:16px">
+            <div class="opt"><div><b>Your address</b><div class="sub">For odd/even rules. Only odd or even is stored, never the address.</div></div>
+              <div class="xseg">${["odd", "even"].map((v) => `<button class="${prog.address_parity === v ? "on" : ""}" data-par="${v}">${v === "odd" ? "Odd number" : "Even number"}</button>`).join("")}</div></div>
+            <div class="opt"><div><b>Season</b><div class="sub">${season ? `Tiers apply ${this._mdText(season.start)} – ${this._mdText(season.end)}; outside that, your own plan runs.` : "Tiers apply all year."}</div></div>
+              <div style="display:flex;gap:6px;align-items:center">${season ? `<input type="text" id="sstart" value="${season.start}" size="5" aria-label="Season start, MM-DD"> <span class="muted">to</span> <input type="text" id="send" value="${season.end}" size="5" aria-label="Season end, MM-DD"> <button class="xbtn ghost sm" id="snone">All year</button>` : `<button class="xbtn sm" id="sset">Set a season</button>`}</div></div>
+          </div></div>
+        <div class="card" id="rprev">${this._rPreviewInner()}</div>
+      </div>`;
+  }
+  _mdText(md) { const [m, d] = md.split("-").map(Number); return new Date(2001, m - 1, d).toLocaleDateString(undefined, { month: "short", day: "numeric" }); }
+  _rPreviewInner() {
+    const prog = (this._restr || {}).program || { tiers: [] }, t = prog.tiers.find((x) => x.id === this._rSel);
+    if (!t) return `<h3>What a tier does</h3><div class="sub" style="color:var(--sub);margin-top:6px">Pick a tier to see how this week's plan would look under it.</div>`;
+    const pv = this._rPrev, DC = ["--mon", "--tue", "--wed", "--thu", "--fri", "--sat", "--sun"], L = "MTWTFSS";
+    if (!pv) return `<h3>What ${this._esc(t.name)} does to your plan</h3><div class="sub" style="color:var(--sub);margin-top:6px">Working it out…</div>`;
+    const mins = pv.days.map((d) => d.runs.reduce((a, r) => a + r.seconds / 60, 0)), mx = Math.max(10, ...mins);
+    const bars = pv.days.map((d, i) => d.allowed && !d.past ? `<div style="--dc:var(${DC[i]})"><div class="col"><div class="seg2" style="height:${Math.max(4, mins[i] / mx * 110).toFixed(0)}px"></div></div><div class="lb">${L[i]}</div></div>`
+      : `<div><div class="col"><div class="seg2" style="height:4px;background:#1f2a34"></div></div><div class="lb" style="opacity:.5">${L[i]}</div></div>`).join("");
+    const rows = pv.zones.filter((z) => z.target > 0).map((z) => { const got = z.delivered + z.planned, ok = got >= z.target;
+      return `<div class="xkv"><span style="color:var(--ink)">${this._esc(z.name || this._zoneMeta(z.zone).name)}</span><span class="${ok ? "ok" : "bad"}">${Math.min(got, z.target)} of ${z.target} passes${ok ? " ✓" : " · " + (z.target - got) + " short"}</span></div>`; }).join("");
+    const shortN = pv.zones.reduce((a, z) => a + Math.max(0, z.target - z.delivered - z.planned), 0);
+    return `<div style="display:flex;justify-content:space-between;align-items:baseline"><h3>What ${this._esc(t.name)} does to your plan</h3>${rows ? `<span class="${shortN ? "bad" : "ok"}" style="font-size:12px;font-weight:700">${shortN ? shortN + " pass" + (shortN > 1 ? "es" : "") + " short" : "Fits"}</span>` : ""}</div>
+      <div class="sub" style="color:var(--sub)">This week, re-fit to its days and hours${pv.in_season ? "" : " (it's off season now, so this is what it would do)"}</div>
+      <div class="wk">${bars}</div>
+      <div style="margin-top:12px">${rows || `<div class="sub" style="color:var(--sub)">Add passes for your zones on the Plan tab to see the effect.</div>`}</div>
+      <div class="sub" style="margin-top:10px;font-size:12px;color:var(--sub)">Lower-priority zones give up passes first. Tap “No restrictions” to go back to your own plan.</div>`;
+  }
+  async _saveProgram(program, template) {
+    try {
+      const r = await this._hass.connection.sendMessagePromise(Object.assign({ type: "watershed/save_restrictions" }, program ? { program } : {}, template ? { template } : {}));
+      this._restr = Object.assign({}, this._restr, r);
+    } catch (e) { alert(e && e.code === "unauthorized" ? "Only Home Assistant admins can change restrictions." : this._wsErr(e)); }
+    this._renderBody(); this._loadRPreview(); this._refresh(); this._planAt = 0;
+  }
+  _wireRestrictions() {
+    const body = this.shadowRoot.getElementById("body"); if (!body || !this._restr) return;
+    const prog = this._restr.program;
+    body.querySelectorAll("[data-tier]").forEach((el) => {
+      const act = async () => {
+        const id = el.dataset.tier || null; this._rSel = id || this._rSel;
+        try { const r = await this._hass.connection.sendMessagePromise({ type: "watershed/set_tier", tier: id }); this._restr = Object.assign({}, this._restr, r); }
+        catch (e) { alert(e && e.code === "unauthorized" ? "Only Home Assistant admins can change restrictions." : this._wsErr(e)); }
+        this._renderBody(); this._loadRPreview(); this._refresh(); this._planAt = 0;
+      };
+      el.addEventListener("click", (e) => { if (!e.target.closest("[data-tedit]")) act(); });
+      el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); act(); } });
+      el.addEventListener("mouseenter", () => { const id = el.dataset.tier; if (id && id !== this._rSel) { this._rSel = id; this._rPrev = null; const b = this.shadowRoot.getElementById("rprev"); if (b) b.innerHTML = this._rPreviewInner(); this._loadRPreview(); } });
+    });
+    body.querySelectorAll("[data-tedit]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); this._openTierEditor(b.dataset.tedit); }));
+    body.querySelector("#radd").addEventListener("click", () => this._openTierEditor(null));
+    body.querySelector("#rtpl").addEventListener("change", (e) => {
+      const id = e.target.value; if (!id) return;
+      if (prog.tiers.length && !confirm("Replace your current tiers with this template? You can edit them afterwards.")) { e.target.value = ""; return; }
+      this._saveProgram(null, id);
+    });
+    body.querySelectorAll("[data-par]").forEach((b) => b.addEventListener("click", () => this._saveProgram(Object.assign({}, prog, { address_parity: b.dataset.par }))));
+    const sset = body.querySelector("#sset"); if (sset) sset.addEventListener("click", () => this._saveProgram(Object.assign({}, prog, { season: { start: "05-01", end: "09-30" } })));
+    const snone = body.querySelector("#snone"); if (snone) snone.addEventListener("click", () => this._saveProgram(Object.assign({}, prog, { season: null })));
+    ["sstart", "send"].forEach((id) => { const x = body.querySelector("#" + id); if (x) x.addEventListener("change", () => {
+      const a = body.querySelector("#sstart").value.trim(), z = body.querySelector("#send").value.trim();
+      if (!/^\d{1,2}-\d{1,2}$/.test(a) || !/^\d{1,2}-\d{1,2}$/.test(z)) { alert("Use month-day, like 05-01."); return; }
+      this._saveProgram(Object.assign({}, prog, { season: { start: a, end: z } }));
+    }); });
+  }
+  /* Tier editor: everything a town's level can say, in plain controls. */
+  _openTierEditor(id) {
+    const prog = this._restr.program, t = prog.tiers.find((x) => x.id === id);
+    this._tedit = t ? JSON.parse(JSON.stringify(t)) : { id: null, name: `Level ${prog.tiers.length + 1}`, color: ["#5fbf2f", "#E9D45B", "#E0A33C", "#F07C82"][prog.tiers.length % 4], note: "", days: "address", weekdays: [], windows: [{ start: "18:00", end: "21:00" }], manual: "follow", max_passes_per_day: null };
+    this._renderTierEditor();
+  }
+  _renderTierEditor() {
+    const r = this.shadowRoot; let m = r.getElementById("tedit"); const t = this._tedit;
+    if (!t) { if (m) m.remove(); return; }
+    if (!m) { m = document.createElement("div"); m.id = "tedit"; m.className = "modal"; r.appendChild(m); }
+    const COLORS = ["#5fbf2f", "#35D0A5", "#4FA8E8", "#E9D45B", "#E0A33C", "#F07C82", "#B98CF0"];
+    const DAYSOPT = [["any", "Any day"], ["address", "By address"], ["odd", "Odd dates"], ["even", "Even dates"], ["weekdays", "Weekdays"], ["none", "No watering"]];
+    const wdOn = new Set(t.weekdays);
+    m.innerHTML = `<div class="sheet" style="width:min(640px,100%)" role="dialog" aria-label="Edit tier">
+      <div style="display:flex;justify-content:space-between;align-items:center"><div style="font-size:18px;font-weight:700">${t.id ? "Edit tier" : "New tier"}</div><button class="xbtn ghost sm" data-x>✕</button></div>
+      <div class="field"><span class="lbl">Name</span><input id="te_name" value="${this._esc(t.name)}" maxlength="60"></div>
+      <div class="field"><span class="lbl">Colour</span><div style="display:flex;gap:8px">${COLORS.map((c) => `<button data-col="${c}" aria-label="${c}" style="width:26px;height:26px;border-radius:7px;background:${c};border:2px solid ${t.color.toLowerCase() === c.toLowerCase() ? "#E8EEF2" : "transparent"};cursor:pointer"></button>`).join("")}</div></div>
+      <div class="field"><span class="lbl">Days sprinklers may run</span><div class="xseg" style="flex-wrap:wrap">${DAYSOPT.map(([v, l]) => `<button class="${t.days === v ? "on" : ""}" data-days="${v}">${l}</button>`).join("")}</div>
+        ${t.days === "weekdays" ? `<div class="days" style="margin-top:8px;gap:5px">${DAY_KEYS.map((k, i) => `<i class="${wdOn.has(i) ? "y " + k : ""}" data-twd="${i}" style="width:28px;height:28px;font-size:11px;cursor:pointer">${"MTWTFSS"[i]}</i>`).join("")}</div>` : ""}
+        ${t.days === "address" ? `<div class="sub" style="margin-top:6px">Odd-numbered addresses on odd dates, even on even. Set yours on the Restrictions page.</div>` : ""}</div>
+      ${t.days === "none" ? "" : `<div class="field"><span class="lbl">Hours</span><div class="wlist">${t.windows.map((w, i) => `<div class="wrow"><input type="time" data-tws="${i}" value="${w.start}"><span class="muted">to</span><input type="time" data-twe="${i}" value="${w.end}"><button class="xbtn ghost sm" data-twdel="${i}" aria-label="Remove">✕</button></div>`).join("") || `<div class="sub">Any time (your plan's own windows)</div>`}</div>
+        <button class="xbtn sm" data-twadd style="margin-top:6px;align-self:flex-start">＋ Add hours</button></div>
+      <div class="field"><span class="lbl">Most passes per zone per day (optional)</span><input type="number" id="te_cap" min="1" max="20" value="${t.max_passes_per_day || ""}" placeholder="no limit" style="width:110px"></div>`}
+      <div class="field"><span class="lbl">Manual runs</span><div class="xseg">${[["follow", "Same rules"], ["blocked", "Not allowed"], ["any", "Always allowed"]].map(([v, l]) => `<button class="${t.manual === v ? "on" : ""}" data-man="${v}">${l}</button>`).join("")}</div></div>
+      <div class="field"><span class="lbl">Note (from the notice, optional)</span><input id="te_note" value="${this._esc(t.note)}" maxlength="200"></div>
+      <div style="display:flex;justify-content:space-between;margin-top:16px">${t.id ? `<button class="xbtn stop" data-del>Delete tier</button>` : "<span></span>"}
+        <div style="display:flex;gap:10px"><button class="xbtn" data-x>Cancel</button><button class="xbtn go" data-save>Save tier</button></div></div></div>`;
+    const keep = () => { t.name = m.querySelector("#te_name").value; t.note = m.querySelector("#te_note").value; const c = m.querySelector("#te_cap"); if (c) t.max_passes_per_day = parseInt(c.value, 10) || null; };
+    const re = () => { keep(); this._renderTierEditor(); };
+    m.onclick = (e) => { if (e.target === m) { this._tedit = null; this._renderTierEditor(); } };
+    m.querySelectorAll("[data-x]").forEach((b) => b.addEventListener("click", () => { this._tedit = null; this._renderTierEditor(); }));
+    m.querySelectorAll("[data-col]").forEach((b) => b.addEventListener("click", () => { t.color = b.dataset.col; re(); }));
+    m.querySelectorAll("[data-days]").forEach((b) => b.addEventListener("click", () => { t.days = b.dataset.days; re(); }));
+    m.querySelectorAll("[data-twd]").forEach((b) => b.addEventListener("click", () => { const i = +b.dataset.twd; const w = new Set(t.weekdays); w.has(i) ? w.delete(i) : w.add(i); t.weekdays = [...w].sort(); re(); }));
+    m.querySelectorAll("[data-man]").forEach((b) => b.addEventListener("click", () => { t.manual = b.dataset.man; re(); }));
+    m.querySelectorAll("[data-tws],[data-twe]").forEach((inp) => inp.addEventListener("change", () => { const i = +(inp.dataset.tws ?? inp.dataset.twe); t.windows[i][inp.dataset.tws != null ? "start" : "end"] = inp.value; }));
+    m.querySelectorAll("[data-twdel]").forEach((b) => b.addEventListener("click", () => { t.windows.splice(+b.dataset.twdel, 1); re(); }));
+    const add = m.querySelector("[data-twadd]"); if (add) add.addEventListener("click", () => { t.windows.push({ start: "06:00", end: "09:00" }); re(); });
+    const del = m.querySelector("[data-del]"); if (del) del.addEventListener("click", () => {
+      if (!confirm(`Delete ${t.name}?`)) return;
+      const prog = this._restr.program; this._tedit = null; this._renderTierEditor();
+      this._saveProgram(Object.assign({}, prog, { tiers: prog.tiers.filter((x) => x.id !== t.id) }));
+    });
+    m.querySelector("[data-save]").addEventListener("click", () => {
+      keep();
+      if (t.days !== "none" && t.windows.some((w) => this._hrs(w.end) <= this._hrs(w.start))) { alert("Each set of hours must end after it starts. Split overnight hours into two."); return; }
+      const prog = this._restr.program, tiers = prog.tiers.slice();
+      if (!t.id) { t.id = "t" + Date.now().toString(36); tiers.push(t); } else tiers[tiers.findIndex((x) => x.id === t.id)] = t;
+      this._rSel = t.id; this._tedit = null; this._renderTierEditor();
+      this._saveProgram(Object.assign({}, prog, { tiers }));
+    });
   }
 
   _schedule() {
-    const d = this._data; if (!d) return `<div class="muted">Loading...</div>`;
-    const rows = d.schedules.map((s) => `<tr><td>${this._esc(s.name)}</td><td>${this._esc(s.type)}</td><td>${this._esc(s.start_time)}</td><td>${this._esc(s.duration)}</td><td>${s.enabled ? "on" : "<span class='muted'>off</span>"}</td></tr>`).join("");
-    return `<table><thead><tr><th>Name</th><th>Type</th><th>Start</th><th>Duration</th><th>Enabled</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="muted">No schedules on the controller.</td></tr>'}</tbody></table>
-      <div class="note">These are the routines stored on the controller (up to ${d.system_info.limits.max_schedules}). If Watershed will run your watering, turn them off in the Irrigreen app and hide this tab in Settings.</div>`;
+    const d = this._data; if (!d) return `<div class="muted">Loading…</div>`;
+    const rows = d.schedules.map((x) => `<div class="xkv"><span style="color:var(--ink)">${this._esc(x.name)} · ${this._esc(x.type)}</span><span class="num">${this._esc(x.start_time)} · ${this._esc(x.duration)} · ${x.enabled ? '<span class="bad">on</span>' : "off"}</span></div>`).join("");
+    const on = d.schedules.filter((x) => x.enabled).length;
+    return `${on ? `<div class="warn" style="margin:8px 0">${on} controller schedule${on > 1 ? "s are" : " is"} switched on. If Watershed's plan also runs, the yard gets watered twice; turn ${on > 1 ? "them" : "it"} off in the Irrigreen app.</div>` : ""}
+      <div style="margin-top:6px">${rows || '<div class="sub">No schedules on the controller.</div>'}</div>
+      <div class="sub" style="margin-top:8px">Stored on the controller (up to ${d.system_info.limits.max_schedules}). Read-only here.</div>`;
   }
 
   /* ---------- settings ---------- */
@@ -634,16 +1161,19 @@ class WatershedPanel extends HTMLElement {
     const ids = d ? (this._showIds
       ? `<div class="kv"><span>Controller ID</span><span>${this._esc(d.controller_id)}</span></div><div class="kv"><span>Firmware</span><span>${this._esc((d.system_info.controller || {}).version || "?")}</span></div><div class="kv"><span>Address</span><span>${this._esc(d.host)}</span></div><button class="b" id="hideids" style="margin-top:8px">Hide</button>`
       : `<div class="sub">Hidden so it stays out of screenshots.</div><button class="b" id="showids" style="margin-top:8px">Show controller details</button>`) : `<div class="muted">Not connected.</div>`;
-    return `<div class="card" style="margin-bottom:12px"><h3>Map</h3>
+    return `<div class="ph"><div><h2>Settings</h2><div class="sub">Saved with your map. Watering control (off / dry run / live) is set in the integration's options.</div></div>
+        <button class="xbtn go" id="setsave">${this._saveMsg || "Save settings"}</button></div>
+      <div class="grid2" style="align-items:start"><div style="display:flex;flex-direction:column;gap:14px">
+      <div class="card"><h3>Map</h3>
         <div class="field"><span class="lbl">Default base map</span><select id="s_base"><option value="osm">Streets (OpenStreetMap)</option><option value="esri">Satellite (Esri)</option><option value="custom">Satellite (custom URL)</option></select></div>
         <div class="field"><span class="lbl">Custom satellite tile URL &mdash; use {z} {x} {y}, and {key} where your key goes</span><input id="s_url" placeholder="https://.../{z}/{x}/{y}?key={key}" value="${this._esc(sat.url || "")}"></div>
         <div class="field"><span class="lbl">Key for the custom URL (stored in Home Assistant only)</span><input id="s_key" type="password" style="max-width:280px" value="${this._esc(sat.key || "")}"></div>
       </div>
-      <div class="card" style="margin-bottom:12px"><h3>Irrigreen schedules</h3>
-        <label class="chk"><input type="checkbox" id="s_hide" ${st.hideSchedules ? "checked" : ""}> Hide the controller's own schedules in Watershed</label>
-        <div class="sub">For when Watershed runs your watering. Nothing on the controller changes; if a schedule there is switched on, Watershed still warns you so you don't water twice.</div>
+      <div class="card"><h3>Irrigreen schedules</h3>
+        <label class="chk"><input type="checkbox" id="s_hide" ${st.hideSchedules ? "checked" : ""}> Don't warn me about the controller's own schedules</label>
+        ${this._schedule()}
       </div>
-      <div class="card" style="margin-bottom:12px"><h3>Maximum throw</h3>
+      <div class="card"><h3>Maximum throw</h3>
         <div class="sub">How far your heads can reach. Auto-layout plans to it, the map editor rings it, and zone pages check stored shapes against it.</div>
         <div class="tgrid">
           <label class="chk" for="s_tm_psi"><input type="radio" id="s_tm_psi" name="s_tm" value="psi" ${st.throwMode === "ft" ? "" : "checked"}> From water pressure</label>
@@ -654,15 +1184,16 @@ class WatershedPanel extends HTMLElement {
         <div class="tout">Maximum throw: <b id="s_maxout"></b></div>
         <div class="sub" style="margin-top:6px">Irrigreen's chart: 25 ft at 40 PSI, 30 ft at 60, 35 ft at 80 (heads are rated for 40\u201380 PSI). It assumes at least 8 gallons a minute at the head; with less flow, throws top out around 15\u201320 ft, so a measured figure is better. Each head reports its pressure while watering (the controller's diagnostics).</div>
       </div>
-      <div class="card" style="margin-bottom:12px"><h3>Zone shapes</h3>
+      </div><div style="display:flex;flex-direction:column;gap:14px">
+      <div class="card"><h3>Zone shapes</h3>
         <div class="sub">Which way the controller's stored shapes turn. To check, compare a lopsided zone's outline on its zone page with the same zone in the Irrigreen app: if Watershed's is a mirror image, choose the other setting. Heads you've already lined up keep their current look.</div>
         <label class="chk"><input type="radio" name="s_dir" value="cw" ${st.shapeCCW ? "" : "checked"}> Clockwise</label>
         <label class="chk"><input type="radio" name="s_dir" value="ccw" ${st.shapeCCW ? "checked" : ""}> Counter-clockwise</label>
       </div>
-      <div class="card" style="margin-bottom:12px" id="backupcard"><h3>Master backup</h3><div class="muted">Checking\u2026</div></div>
+      <div class="card" id="backupcard"><h3>Master backup</h3><div class="muted">Checking\u2026</div></div>
       ${this._featuresCard()}
-      <div class="card" style="margin-bottom:12px"><h3>Controller</h3>${ids}</div>
-      <button class="b save" id="setsave">${this._saveMsg || "Save settings"}</button>`;
+      <div class="card"><h3>Controller</h3>${ids}<div class="xkv" style="margin-top:8px"><span>Watershed</span><span>v${WS_VERSION}</span></div></div>
+      </div></div>`;
   }
   async _loadBackupCard() {
     const el = this.shadowRoot.getElementById("backupcard"); if (!el) return;
@@ -703,7 +1234,7 @@ class WatershedPanel extends HTMLElement {
     if (f.flowSlots) add(f.flow > 0, `Flow meter: ${f.flow}`, `Flow meter (measures real water use): up to ${f.flowSlots}`);
     if (f.inputsUnused) unused.push(`${f.inputsUnused} of ${f.inputs} sensor inputs not set up`);
     const li = (a) => a.map((x) => `<li>${this._esc(x)}</li>`).join("");
-    return `<div class="card" style="margin-bottom:12px"><h3>Controller features</h3>
+    return `<div class="card"><h3>Controller features</h3>
       <div class="sub">Watershed only shows what your controller is set up to use. The rest is listed here; support for using it is planned.</div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:8px;font-size:13px">
         <div><b>In use</b><ul style="margin:6px 0 0 18px;padding:0">${li(used)}</ul></div>
@@ -753,29 +1284,27 @@ class WatershedPanel extends HTMLElement {
     const p = (this._map.profiles || []).find((x) => x.id === this._map.activeProfile);
     return p ? p.name : "(working set \u2014 unsaved)";
   }
+  // A zone polygon (lat/lng) as PF's {span, xy} in feet around its head (or centre).
+  _pfFromPoly(poly, n) {
+    if (!poly || poly.length < 3) return null;
+    const h = this._map.heads.find((x) => x.zone === n);
+    const o = h ? { lat: h.lat, lng: h.lng } : { lat: poly.reduce((a, p) => a + p.lat, 0) / poly.length, lng: poly.reduce((a, p) => a + p.lng, 0) / poly.length };
+    const kx = M_PER_DEG * Math.cos(o.lat * Math.PI / 180) * FT_PER_M, ky = M_PER_DEG * FT_PER_M;
+    return { span: [0, 360], xy: poly.map((p) => [(p.lng - o.lng) * kx, (p.lat - o.lat) * ky]) };
+  }
   _profiles() {
     const profs = this._map.profiles || [];
-    const zcount = Object.values(this._map.zones || {}).filter((z) => z && z.length >= 3).length;
-    const rows = profs.length ? profs.map((p) => {
-      const n = Object.values(p.zones || {}).filter((z) => z && z.length >= 3).length;
-      const active = p.id === this._map.activeProfile;
-      return `<tr>
-        <td>${this._esc(p.name)} ${active ? '<span class="muted">(active)</span>' : ""}</td>
-        <td>${n} zones</td>
-        <td style="text-align:right">
-          <button data-act="load" data-id="${p.id}">Load</button>
-          <button data-act="update" data-id="${p.id}">Update</button>
-          <button data-act="rename" data-id="${p.id}">Rename</button>
-          <button data-act="delete" data-id="${p.id}">Delete</button>
-        </td></tr>`;
-    }).join("") : `<tr><td colspan="3" class="muted">No profiles yet. Shape your zones on the map, then save them as a profile.</td></tr>`;
-    return `<div class="card" style="margin-bottom:14px">
-        <h3>Zone-shape profiles</h3>
-        <div class="sub">Swappable sets of zone shapes \u2014 "summer", "new sod", "beds only". The map shows the <b>working set</b>; save it as a profile, and load a profile back into the map any time. Heads, boundary and obstacles stay fixed.</div>
-        <div style="margin-top:10px"><b>Working set:</b> ${zcount} zones &nbsp; <span class="muted">active profile: ${this._esc(this._activeName())}</span></div>
-        <div style="margin-top:10px"><button id="saveas" class="save">Save working set as new profile</button></div>
-      </div>
-      <table><thead><tr><th>Profile</th><th>Zones</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+    const zs = (this._data ? this._data.zones.map((z) => z.zone) : Object.keys(this._map.zones || {}).map(Number)).slice(0, 8);
+    const thumbs = (zones, key) => `<div class="thumbs">${zs.map((n) => { const sh = this._pfFromPoly((zones || {})[n], n);
+      return `<div title="Zone ${n}">${sh ? PF.svg(sh, 0, 1, { W: 80, H: 80, id: `p${key}${n}`, grid: false }) : "off"}</div>`; }).join("")}</div>`;
+    const cards = profs.map((p) => { const active = p.id === this._map.activeProfile;
+      return `<div class="prof ${active ? "on" : ""}"><div style="display:flex;justify-content:space-between;align-items:center"><b>${this._esc(p.name)}</b><span class="xchip c-idle" style="visibility:${active ? "visible" : "hidden"}">Active</span></div>
+        ${thumbs(p.zones, p.id)}
+        <div style="display:flex;gap:6px">${active ? `<button class="xbtn sm" style="flex:1" data-act="update" data-id="${p.id}">Update from map</button>` : `<button class="xbtn run sm" style="flex:1" data-act="load" data-id="${p.id}">Load</button>`}
+        <button class="xbtn sm" data-act="rename" data-id="${p.id}">Rename</button><button class="xbtn ghost sm" data-act="delete" data-id="${p.id}">Delete</button></div></div>`; }).join("");
+    return `<div class="ph" style="margin-top:22px"><div><h2>Profiles</h2><div class="sub">Swappable sets of zone shapes, like "summer", "new sod" or "beds only". Heads, boundary and obstacles stay fixed. Working set: ${this._esc(this._activeName())}.</div></div>
+        <button class="xbtn run" id="saveas">＋ Save working set as profile</button></div>
+      ${cards ? `<div class="profgrid">${cards}</div>` : `<div class="well" style="font-size:13px">No profiles yet. Shape your zones on the map, then save them as a profile.</div>`}`;
   }
   _wireProfiles() {
     const body = this.shadowRoot.getElementById("body"); if (!body) return;
@@ -795,29 +1324,36 @@ class WatershedPanel extends HTMLElement {
     if (!name) return;
     const id = "p" + Date.now().toString(36);
     this._map.profiles.push({ id, name, zones: this._copyZones(this._map.zones) });
-    this._map.activeProfile = id; this._saveMap(); this._renderBody();
+    this._map.activeProfile = id; this._saveMap(); this._profRefresh(false);
+  }
+  // Re-draw just the profile cards (and the map's zones if they changed), not the whole tab.
+  _profRefresh(mapChanged) {
+    const w = this.shadowRoot.getElementById("profwrap");
+    if (!w) { this._renderBody(); return; }
+    w.innerHTML = this._profiles(); this._wireProfiles();
+    if (mapChanged && this._lmap) { this._redraw(); this._renderMapToolbar(); }
   }
   _updateProfile(id) {
     const p = this._map.profiles.find((x) => x.id === id); if (!p) return;
     if (!confirm(`Overwrite "${p.name}" with the current working set?`)) return;
-    p.zones = this._copyZones(this._map.zones); this._map.activeProfile = id; this._saveMap(); this._renderBody();
+    p.zones = this._copyZones(this._map.zones); this._map.activeProfile = id; this._saveMap(); this._profRefresh(false);
   }
   _loadProfile(id) {
     const p = this._map.profiles.find((x) => x.id === id); if (!p) return;
     this._map.zones = this._copyZones(p.zones); this._map.activeProfile = id; this._selZone = null;
-    this._saveMap(); this._sub = "zones"; this._goTab("editor");
+    this._saveMap(); this._sub = "zones"; this._profRefresh(true);
   }
   _renameProfile(id) {
     const p = this._map.profiles.find((x) => x.id === id); if (!p) return;
     const name = (prompt("Rename profile:", p.name) || "").trim(); if (!name) return;
-    p.name = name; this._saveMap(); this._renderBody();
+    p.name = name; this._saveMap(); this._profRefresh(false);
   }
   _deleteProfile(id) {
     const p = this._map.profiles.find((x) => x.id === id); if (!p) return;
     if (!confirm(`Delete profile "${p.name}"? (The working set on the map is unchanged.)`)) return;
     this._map.profiles = this._map.profiles.filter((x) => x.id !== id);
     if (this._map.activeProfile === id) this._map.activeProfile = null;
-    this._saveMap(); this._renderBody();
+    this._saveMap(); this._profRefresh(false);
   }
 
   /* ---------------- MAP (Leaflet) ---------------- */
@@ -861,7 +1397,8 @@ class WatershedPanel extends HTMLElement {
         <div class="card ystat" id="status"></div></div>`;
     } else {
       body.innerHTML = `<div id="tb"></div><div class="layers" id="layers"></div><div class="hint" id="hint"></div><div id="afreport"></div><div id="lmap"></div>
-        <div class="note">Your layout is saved in Home Assistant, not on the controller.</div>`;
+        <div class="note">Your layout is saved in Home Assistant, not on the controller.</div><div id="profwrap">${this._profiles()}</div>`;
+      this._wireProfiles();
     }
     this._applyMode(); this._renderStatus(); this._renderMapToolbar(); this._renderLayers(); this._renderDemoBar(); this._renderAfReport();
     try { await this._ensureLeaflet(); } catch (e) { this.shadowRoot.getElementById("lmap").innerHTML = `<div class="err">Map library failed to load.</div>`; return; }
@@ -873,14 +1410,16 @@ class WatershedPanel extends HTMLElement {
     if (this._error) { el.innerHTML = `<h3>Status</h3><div class="err">${this._esc(this._error)}</div>`; return; }
     if (!d) { el.innerHTML = `<h3>Status</h3><div class="muted">Connecting\u2026</div>`; return; }
     const st = this._settings();
-    const running = d.zones.filter((z) => z.is_running);
+    const ar = d.active_run;   // a run Watershed started counts even before the controller reports it
+    const running = d.zones.filter((z) => z.is_running || (ar && ar.zone === z.zone));
     const demo = this._anim && this._anim.demo ? this._anim : null;
     const act = demo ? demo.zones[demo.idx] : (running.length ? running[0].zone : null);
     this._seen = this._seen || {};                         // when this panel first saw each running zone
     for (const z of running) if (!this._seen[z.zone]) this._seen[z.zone] = Date.now();
     for (const k of Object.keys(this._seen)) if (!running.some((z) => z.zone === +k)) delete this._seen[k];
     const onScheds = (d.schedules || []).filter((s) => s.enabled);
-    const warn = st.hideSchedules && onScheds.length ? `<div class="warn" style="margin:10px 0 0">${onScheds.length} Irrigreen schedule${onScheds.length > 1 ? "s are" : " is"} still switched on in the controller (${onScheds.map((s) => this._esc(s.name)).join(", ")}). Turn ${onScheds.length > 1 ? "them" : "it"} off in the Irrigreen app if Watershed is handling your watering.</div>` : "";
+    const planOn = !!(this._sched && Object.values(this._sched.zones || {}).some((z) => z.passes > 0));
+    const warn = !st.hideSchedules && planOn && onScheds.length ? `<div class="warn" style="margin:10px 0 0">${onScheds.length} Irrigreen schedule${onScheds.length > 1 ? "s are" : " is"} still switched on in the controller (${onScheds.map((s) => this._esc(s.name)).join(", ")}). Turn ${onScheds.length > 1 ? "them" : "it"} off in the Irrigreen app if Watershed is handling your watering.</div>` : "";
     const row = (k, v) => v ? `<div class="kv"><span>${k}</span><span>${v}</span></div>` : "";
     const zones = d.zones.map((z) => { const m = this._zoneMeta(z.zone);
       return `<div class="zline ${z.zone === act ? "cur" : ""}" data-zone="${z.zone}"><span class="dot ${m.running || z.zone === act ? "on" : ""}"></span><span>${z.zone}. ${this._esc(m.name)}</span><span class="muted">${demo && z.zone === act ? "demo" : this._esc(z.status)}</span></div>`; }).join("");
@@ -907,27 +1446,25 @@ class WatershedPanel extends HTMLElement {
   _renderActive(n, demo) {
     const box = this.shadowRoot.getElementById("actblock"); if (!box) return;
     const c = this._map ? this._demoCur(n) : null;
-    let svg = `<div class="muted" style="font-size:12px">No shape on the map for this zone yet.</div>`;
+    this._actShape = null;
     if (c) {
-      const fin = this._map.zones[n].map((p) => ({ x: (p.lng - c.o.lng) * c.kx, y: (p.lat - c.o.lat) * c.ky }));
-      const xs = fin.map((p) => p.x).concat(0), ys = fin.map((p) => p.y).concat(0);
-      const minx = Math.min(...xs), maxx = Math.max(...xs), miny = Math.min(...ys), maxy = Math.max(...ys);
-      const W = 268, pad = 8, sc = Math.min((W - 2 * pad) / Math.max(1, maxx - minx), 170 / Math.max(1, maxy - miny));
-      const H = Math.round((maxy - miny) * sc + 2 * pad), X = (x) => (pad + (x - minx) * sc + (W - 2 * pad - (maxx - minx) * sc) / 2).toFixed(1), Y = (y) => (pad + (maxy - y) * sc).toFixed(1);
-      svg = `<svg viewBox="0 0 ${W} ${H}" aria-label="Zone ${n} shape"><polygon id="actfill" points="${fin.map((p) => X(p.x) + "," + Y(p.y)).join(" ")}" fill="#5fbf2f" fill-opacity="0.1" stroke="#5fbf2f" stroke-width="2" stroke-linejoin="round"/><circle cx="${X(0)}" cy="${Y(0)}" r="4.5" fill="#E0A33C" stroke="#1b222a" stroke-width="2"/></svg>`;
+      const D = c.DIRS, fin = this._map.zones[n];
+      this._actShape = { span: c.len >= D ? [0, 360] : [c.start * 360 / D, (c.start + c.len - 1) * 360 / D],
+        xy: fin.map((p) => [(p.lng - c.o.lng) * c.kx, (p.lat - c.o.lat) * c.ky]) };
     }
-    box.innerHTML = `<div class="nm">${n}. ${this._esc(this._zoneMeta(n).name)}</div>${svg}
-      <div class="pct"><b id="actpct">\u2014</b><span class="muted" id="actleft"></span></div>
+    box.innerHTML = `<div class="nm">${n} · ${this._esc(this._zoneMeta(n).name)}</div>
+      <div id="actart">${this._actShape ? "" : `<div class="muted" style="font-size:12px">No shape on the map for this zone yet.</div>`}</div>
+      <div class="pct"><b id="actpct" class="num">—</b><span class="muted num" id="actleft"></span></div>
       <div class="bar"><i id="actbar"></i></div><div class="sub" id="actbasis"></div>`;
     this._act = { n, demo };
     this._updateActive();
   }
   _runHistoryCard(n) {
     const z = (((this._data || {}).run_log || {}).zones || {})[String(n)];
-    if (!z || !z.count) return `<div class="card" style="margin-bottom:12px"><h3>Run history</h3><div class="sub">None yet. Watershed records when this zone runs (from the controller's own schedules too) and uses it to estimate progress while it waters.</div></div>`;
+    if (!z || !z.count) return `<div class="card"><h3>Run history</h3><div class="sub">None yet. Watershed records when this zone runs (from the controller's own schedules too) and uses it to estimate progress while it waters.</div></div>`;
     const rows = z.recent.map((r) => { const t = new Date(r.start);
       return `<div class="kv"><span>${isNaN(t) ? "\u2014" : t.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " " + t.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</span><span>${this._fmtDur(r.secs)}${r.sched ? " \u00b7 schedule " + this._esc(r.sched) : ""}</span></div>`; }).join("");
-    return `<div class="card" style="margin-bottom:12px"><h3>Run history</h3>
+    return `<div class="card"><h3>Run history</h3>
       <div class="sub">${z.count} run${z.count > 1 ? "s" : ""} recorded \u00b7 typically <b>${this._fmtDur(z.typical_secs)}</b>. Times are to within about 30 seconds.</div>
       <div style="margin-top:6px">${rows}</div></div>`;
   }
@@ -955,17 +1492,23 @@ class WatershedPanel extends HTMLElement {
   _updateActive() {
     const a = this._act, r = this.shadowRoot; if (!a || !r.getElementById("actblock")) return;
     let p = null, left = "", basis = "";
+    let passes = 1;
     if (a.demo) {
       const an = this._anim; if (!an || !an.demo) return;
-      p = Math.min(1, an.zoneTime / DEMO_DWELL); left = "demo"; basis = "Preview only \u2014 nothing is running.";
+      p = Math.min(1, an.zoneTime / DEMO_DWELL); left = "demo"; basis = "Preview only \u2014 nothing is running."; passes = DEMO_PASSES;
     } else {
-      const e = this._runEstimate(a.n); p = e.pct; basis = e.basis;
-      left = e.tot ? `about ${this._fmtDur(e.tot - e.el)} left` : `${this._fmtDur(e.el)} so far`;
+      const rs = this._runState(a.n);
+      if (rs && rs.exact) { p = rs.t; passes = rs.passes; left = `${this._mmss(rs.left)} left \u00b7 pass ${Math.min(Math.floor(rs.t * rs.passes) + 1, rs.passes)} of ${rs.passes}`; basis = `Finishes ${this._clock(rs.finish)}.`; }
+      else {
+        const e = this._runEstimate(a.n); p = e.pct; basis = e.basis; passes = rs ? rs.passes : 1;
+        left = e.tot ? `about ${this._fmtDur(e.tot - e.el)} left` : `${this._fmtDur(e.el)} so far`;
+      }
     }
+    const art = r.getElementById("actart");
+    if (art && this._actShape) art.innerHTML = PF.svg(this._actShape, p == null ? 0.02 : Math.max(0.001, Math.min(0.999, p)), passes, { W: 268, H: 190, id: "act", grid: false });
     const set = (id, v) => { const x = r.getElementById(id); if (x) x.textContent = v; };
     set("actpct", p == null ? "\u2014" : Math.round(p * 100) + "%"); set("actleft", left); set("actbasis", basis);
     const bar = r.getElementById("actbar"); if (bar) bar.style.width = ((p || 0) * 100).toFixed(1) + "%";
-    const f = r.getElementById("actfill"); if (f) f.setAttribute("fill-opacity", (0.1 + 0.45 * (p || 0)).toFixed(3));
     // ramp the live zone's fill on the map too, between polls (demo handles its own frames)
     if (!a.demo && this._zonePolys) { const poly = this._zonePolys[a.n]; if (poly) poly.setStyle(this._progFill(p)); }
   }
@@ -1252,7 +1795,7 @@ class WatershedPanel extends HTMLElement {
     for (let d = 0; d < DIRS; d++) { const b = 2 * Math.PI * d / DIRS, r = AL.rayToPoly(0, 0, Math.sin(b), Math.cos(b), rel); reach[d] = isFinite(r) ? r : 0; }
     return { o: { lat: ref.lat + s.y / ky, lng: ref.lng + s.x / kx }, kx, ky, reach, DIRS };
   }
-  /* The demo's spray sweeps back and forth across the zone as drawn: over the arc of
+  /* The demo's spray covers the zone as drawn: over the arc of
      bearings that reach into it (everything but the widest dry gap), each stream
      running out to the zone's edge. Matches the map whether or not the head is oriented. */
   _demoCur(n) {
@@ -1291,15 +1834,27 @@ class WatershedPanel extends HTMLElement {
     }
     this._lAnim.clearLayers();
     if (c) {
-      const t = a.zoneTime / 2.2, pingpong = 1 - Math.abs((t % 2) - 1), D = c.DIRS;
-      const mid = c.start + pingpong * Math.max(0, c.len - 1);
-      for (let k = -3; k <= 3; k++) {
-        const fi = mid + k * 1.6;                          // ~4 degrees apart
-        if (fi < c.start || fi > c.start + c.len - 1) continue;   // stay inside the zone's arc
-        const i = ((Math.round(fi) % D) + D) % D, r = c.reach[i] * (0.97 - 0.05 * Math.abs(k)), b = 2 * Math.PI * fi / D;
-        if (r < 0.5) continue;
-        L.polyline([[c.o.lat, c.o.lng], [c.o.lat + Math.cos(b) * r / c.ky, c.o.lng + Math.sin(b) * r / c.kx]],
-          { color: "#cfe9ff", weight: k === 0 ? 2.5 : 1.3, opacity: 0.22 + (k === 0 ? 0.4 : 0.16), interactive: false }).addTo(this._lAnim);
+      // Same motion as the tiles: full circles turn one way, partial arcs sweep then
+      // drop and swing back; a faint blue trail soaks in behind the jet.
+      const D = c.DIRS, full = c.len >= D, sh = { span: full ? [0, 360] : [c.start * 360 / D, (c.start + c.len - 1) * 360 / D] };
+      const t = Math.min(0.999, a.zoneTime / dwell), cur = PF.phase(sh, t, DEMO_PASSES), toI = (deg) => deg / 360 * D;
+      const reachAt = (fi) => c.reach[((Math.round(fi) % D) + D) % D];
+      const tip = (fi, r) => { const b = 2 * Math.PI * fi / D; return [c.o.lat + Math.cos(b) * r / c.ky, c.o.lng + Math.sin(b) * r / c.kx]; };
+      const N = 8, TRAIL = 0.16 / DEMO_PASSES;
+      for (let i = 1; i <= N; i++) {
+        const ts = t - i * TRAIL / N; if (ts <= 0) break;
+        const ph = PF.phase(sh, ts, DEMO_PASSES); if (!ph.on) continue;
+        let f0 = toI(full || (cur.on && ph.pass === cur.pass) ? cur.a : sh.span[1]), f1 = toI(ph.a);
+        if (f1 < f0) [f0, f1] = [f1, f0]; if (f1 - f0 < 0.5) continue;
+        const ring = [[c.o.lat, c.o.lng]]; for (let fi = f0; fi <= f1 + 1e-6; fi += 0.5) ring.push(tip(fi, reachAt(fi)));
+        L.polygon(ring, { stroke: false, fillColor: "#7cc0f5", fillOpacity: 0.34 / N, interactive: false }).addTo(this._lAnim);
+      }
+      const mid = toI(cur.a);
+      for (let k = -2; k <= 2; k++) {
+        const fi = mid + k * D / 360;                       // a tight jet: 1 degree apart
+        if (!full && (fi < c.start || fi > c.start + c.len - 1)) continue;
+        const r = reachAt(fi) * (cur.on ? 1 : 0.16); if (r < 0.5) continue;
+        L.polyline([[c.o.lat, c.o.lng], tip(fi, r)], { color: "#cfe9ff", weight: k === 0 ? 2.5 : 1.2, opacity: (k === 0 ? 0.75 : 0.42 - 0.08 * Math.abs(k)) * (cur.on ? 1 : 0.6), interactive: false }).addTo(this._lAnim);
       }
       L.circleMarker([c.o.lat, c.o.lng], { radius: 4, color: "#eaf6ff", fillColor: "#cfe9ff", fillOpacity: 1, weight: 1, interactive: false }).addTo(this._lAnim);
     }
