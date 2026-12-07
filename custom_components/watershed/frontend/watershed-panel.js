@@ -12,7 +12,7 @@
  */
 
 // Irrigreen spec: programmable throw 5-30 ft per head.
-const WS_VERSION = "0.23.0";
+const WS_VERSION = "0.23.1";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -331,7 +331,7 @@ class WatershedPanel extends HTMLElement {
         .wrap{max-width:1280px;margin:0 auto;padding:18px 24px 60px;box-sizing:border-box;}
         header{display:flex;align-items:center;gap:12px;height:44px;}
         header h1{font-size:20px;font-weight:700;margin:0;letter-spacing:-.2px;}
-        header .sp{flex:1;}
+        header .sp{flex:1;} header .brk{display:none;}
         nav{display:flex;gap:2px;border-bottom:1px solid var(--line);margin:6px 0 20px;overflow-x:auto;scrollbar-width:none;}
         nav button{background:none;border:0;color:var(--sub);padding:10px 14px;font-size:14px;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap;font-family:inherit;}
         nav button:first-child{padding-left:2px;}
@@ -380,7 +380,12 @@ class WatershedPanel extends HTMLElement {
         .num,.big,time{font-variant-numeric:tabular-nums;}
         .sub{color:var(--sub);font-size:12px;}
         .ph{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:16px;flex-wrap:wrap;}
-        .ph h2{font-size:18px;margin:0;} .ph .sub{color:var(--sub);font-size:13px;margin-top:3px;}
+        .ph h2{font-size:18px;margin:0;}
+        .phact{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
+        .sgrid{display:grid;grid-template-columns:240px 1fr;gap:22px;margin-top:18px;}
+        .rgrid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:14px;}
+        .chead{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap;}
+        .ph .sub{color:var(--sub);font-size:13px;margin-top:3px;}
         .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;} @media (max-width:860px){.grid2{grid-template-columns:1fr;}}
         .well{background:var(--well);border:1px solid var(--line);border-radius:12px;padding:12px;}
         .days{display:inline-flex;gap:3px;}
@@ -510,9 +515,44 @@ class WatershedPanel extends HTMLElement {
         .back{background:none;border:0;color:var(--teal);cursor:pointer;font-size:13px;padding:0;margin-bottom:10px;}
         .field{display:flex;flex-direction:column;gap:4px;margin:10px 0;} .field input[type=text],.field input:not([type]){width:100%;max-width:520px;}
         .chk{display:flex;align-items:center;gap:8px;font-size:13px;margin:10px 0;}
+        /* Phones: one column everywhere, nothing wider than the screen. */
+        @media (max-width:640px){
+          .wrap{padding:12px 12px 48px;}
+          header{flex-wrap:wrap;height:auto;row-gap:8px;column-gap:8px;}
+          header h1{flex:1 1 auto;} #stopall{order:1;}
+          header .brk{display:block;order:2;flex-basis:100%;height:0;}
+          header #heldchip,header #tierchip,header #state{order:3;}
+          header .sp{display:none;}
+          nav.more{-webkit-mask-image:linear-gradient(90deg,#000 85%,transparent);mask-image:linear-gradient(90deg,#000 85%,transparent);}
+          .xchip.state{min-width:0;}
+          nav button{padding:10px 10px;font-size:13.5px;}
+          input:not([type=checkbox]):not([type=radio]):not([type=range]),select{max-width:100%;box-sizing:border-box;}
+          .phact select{flex:1 1 100%;}
+          .sgrid,.rgrid,.row2,.modal .cols{grid-template-columns:1fr;}
+          .sgrid > div:first-child svg{max-width:200px;height:auto;}
+          .modal{padding:8px;align-items:flex-start;}
+          .sheet{padding:16px;border-radius:16px;max-height:calc(100vh - 16px);}
+          .tile{padding:40px 14px 14px;gap:12px;min-height:0;}
+          .tile .art{width:120px;height:120px;} .tile .art svg{width:120px;height:120px;}
+          .tbody{padding-top:0;}
+          .tile > .days{left:14px;right:auto;}
+          .week{gap:4px;} .day{padding:6px 2px;height:170px;border-radius:9px;}
+          .dnum{font-size:15px;margin-bottom:4px;} .dname{font-size:11px;}
+          .zbar{font-size:0;padding:0;min-height:6px;} .noh{display:none;} .dpill{font-size:9px;line-height:1.3;}
+          .zl{grid-template-columns:108px 104px minmax(0,1fr);row-gap:6px;}
+          .zl > :first-child{grid-column:1 / -1;font-weight:600;}
+          .zl.h{display:none;}
+          .tier{flex-wrap:wrap;gap:10px;padding:12px;} .tier .tclock{display:none;}
+          .rule{grid-template-columns:6px minmax(0,1fr) auto auto;gap:8px 10px;padding:10px 12px;}
+          .rule .bar{grid-row:1 / span 2;}
+          .rule > div:nth-child(2){grid-column:2 / -1;}
+          .rule .live{grid-column:2;grid-row:2;text-align:left;min-width:0;white-space:normal;}
+          .cnow > .sub{text-align:left !important;flex-basis:100%;}
+          .sech{flex-wrap:wrap;}
+        }
       </style>
       <div class="wrap">
-        <header><h1>Watershed</h1><span class="sp"></span><span id="heldchip"></span><span id="tierchip"></span>
+        <header><h1>Watershed</h1><span class="sp"></span><span class="brk"></span><span id="heldchip"></span><span id="tierchip"></span>
           <span class="xchip state c-off" id="state">…</span>
           <button class="xbtn stop sm" id="stopall" disabled>■ Stop all</button></header>
         <nav id="nav"></nav>
@@ -539,7 +579,16 @@ class WatershedPanel extends HTMLElement {
     // Profiles live under Map editor, the controller's own schedules under Settings.
     const tabs = [["yard", "Yard"], ["zones", "Zones"], ["plan", "Plan"], ["restrictions", "Restrictions"], ["conditions", "Conditions"], ["editor", "Map editor"], ["settings", "Settings"]];
     if (this._tab === "schedule" || this._tab === "profiles") this._tab = this._tab === "profiles" ? "editor" : "settings";
+    const keep = nav.scrollLeft;
     nav.innerHTML = tabs.map(([k, l]) => `<button data-t="${k}" class="${this._tab === k ? "on" : ""}">${l}</button>`).join("");
+    nav.scrollLeft = keep;
+    // On a phone the tabs scroll sideways: keep the open one in view, and fade the
+    // edge only while there are more tabs off to the right.
+    const on = nav.querySelector(".on");
+    if (on && (on.offsetLeft < nav.scrollLeft || on.offsetLeft + on.offsetWidth > nav.scrollLeft + nav.clientWidth)) nav.scrollLeft = on.offsetLeft - 8;
+    const edge = () => nav.classList.toggle("more", nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 4);
+    if (!nav._edge) { nav._edge = true; nav.addEventListener("scroll", edge, { passive: true }); }
+    edge();
   }
 
   _updateHeader() {
@@ -674,7 +723,7 @@ class WatershedPanel extends HTMLElement {
     const r = d.restrictions || {};
     const rnote = r.in_force ? (r.today_allowed ? `${this._esc(r.name)} allows watering today` : `${this._esc(r.name)}: no watering today`) : "";
     return `<div class="ph"><div><h2>Zones</h2><div class="sub">Each head prints its zone shape, pass by pass. Squares show the days it waters this week.</div></div>
-        <div class="row" style="display:flex;gap:10px;align-items:center"><span class="sub" style="color:var(--sub);font-size:13px">${rnote}</span>${note}</div></div>
+        <div class="row" style="display:flex;gap:6px 10px;align-items:center;flex-wrap:wrap"><span class="sub" style="color:var(--sub);font-size:13px">${rnote}</span>${note}</div></div>
       <div class="tiles">${d.zones.map((z) => `<div class="tile" data-zone="${z.zone}" id="tile${z.zone}"></div>`).join("")}</div>${this._ctlMsgHtml()}`;
   }
   _ctlMsgHtml() { return `<div id="ctlmsg">${this._ctlMsg ? `<div class="${this._ctlMsg.ok ? "note" : "warn"}" style="margin-top:12px">${this._esc(this._ctlMsg.text)}</div>` : ""}</div>`; }
@@ -907,7 +956,7 @@ class WatershedPanel extends HTMLElement {
     m.innerHTML = `<div class="sheet" role="dialog" aria-label="Run ${this._esc(name)}">
       <div style="display:flex;justify-content:space-between;align-items:flex-start"><div><div style="font-size:18px;font-weight:700">Run ${this._esc(name)}</div>
         <div class="sub" style="color:var(--sub);font-size:13px;margin-top:2px">Zone ${n}${sh && !PF.full(sh) ? ` · ${Math.round(sh.span[1] - sh.span[0])}° arc` : ""} · stored shape</div></div><button class="xbtn ghost sm" data-x="1">✕</button></div>
-      <div style="display:grid;grid-template-columns:240px 1fr;gap:22px;margin-top:18px">
+      <div class="sgrid">
         <div style="text-align:center">${sh ? PF.svg(sh, 0, 1, { W: 240, H: 240, id: "rs" }) : ""}<div class="sub" style="color:var(--sub);margin-top:6px">${s.mode === "passes" ? `Prints this shape <b style="color:var(--ink)">${s.passes}×</b>` : `About ${(secs / ps).toFixed(1)} prints`}</div></div>
         <div><div class="xseg"><button class="${s.mode === "passes" ? "on" : ""}" data-mode="passes">Passes</button><button class="${s.mode === "minutes" ? "on" : ""}" data-mode="minutes">Minutes</button></div>
           <div style="display:flex;gap:10px;margin-top:12px">${opts}</div>
@@ -1012,8 +1061,8 @@ class WatershedPanel extends HTMLElement {
     return `<div class="ph"><div><h2>Plan</h2><div class="sub">${week.length ? "Week of " + new Date(week[0].date + "T12:00").toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " · " : ""}${r.in_force ? this._esc(r.name) + " decides the days and hours" : "Your own days and hours"}</div></div>
         ${f ? `<span class="xchip ${f.on_track ? "c-live" : "c-tier"}" style="cursor:default">${f.on_track ? "✓ On track" : "Short " + this._sec(f.short_seconds) + " this " + s.period}</span>` : ""}</div>
       ${gate}
-      <div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline"><h3>This week</h3><span class="sub">Bar height = minutes that day</span></div><div class="week">${days || ""}</div></div>
-      <div class="card" style="margin-top:14px"><div style="display:flex;justify-content:space-between;align-items:baseline"><h3>Today</h3><span class="sub">Runs are packed to finish at the end of each window</span></div>${tonight}</div>
+      <div class="card"><div class="chead"><h3>This week</h3><span class="sub">Bar height = minutes that day</span></div><div class="week">${days || ""}</div></div>
+      <div class="card" style="margin-top:14px"><div class="chead"><h3>Today</h3><span class="sub">Runs are packed to finish at the end of each window</span></div>${tonight}</div>
       <div class="grid2" style="margin-top:14px">
         <div class="card"><h3>Zones</h3><div class="sub">Passes per ${s.period}. The plan spreads them across allowed days; high priority goes first.</div>
           <div style="margin-top:8px"><div class="zl h"><span>Zone</span><span>Passes</span><span>Pass length</span><span>Priority</span></div>${zrows}</div></div>
@@ -1126,16 +1175,16 @@ class WatershedPanel extends HTMLElement {
         <div class="trule">${this._esc(this._tierRule(t, prog))}</div>
         <div style="display:flex;gap:8px;align-items:center">${DAYS(this._tierDaysThisWeek(t, prog))}<span class="sub" style="font-size:11px;color:var(--faint)">this week</span></div>
         ${t.note ? `<div class="sub" style="font-size:11px;color:var(--faint);margin-top:6px">${this._esc(t.note)}</div>` : ""}</div>
-        ${clock(t)}<button class="xbtn ghost sm" data-tedit="${t.id}" aria-label="Edit ${this._esc(t.name)}">✎</button></div>`).join("");
+        <span class="tclock">${clock(t)}</span><button class="xbtn ghost sm" data-tedit="${t.id}" aria-label="Edit ${this._esc(t.name)}">✎</button></div>`).join("");
     const none = `<div class="tier ${prog.active ? "" : "on"}" data-tier="" style="--tc:#35D0A5"><span class="sw"></span><div style="flex:1"><div class="tname">No restrictions${prog.active ? "" : ' <span style="color:var(--teal);font-size:11px;margin-left:6px">IN FORCE</span>'}</div><div class="trule" style="margin:2px 0 0">Your plan's own days and hours</div></div></div>`;
     const season = prog.season;
     const empty = prog.tiers.length ? "" : `<div class="well" style="margin-top:12px;font-size:13px">No tiers yet. Start from a template or add your town's levels one by one.</div>`;
     const sel = prog.tiers.find((t) => t.id === this._rSel);
     return `<div class="ph"><div><h2>Restrictions</h2><div class="sub">Your town's levels, set up once. Tap one when it's announced and the plan re-fits to its days and hours.</div></div>
-        <div style="display:flex;gap:8px;align-items:center"><select id="rtpl"><option value="">Start from a template…</option>${tpl.map((x) => `<option value="${x.id}">${this._esc(x.label)}</option>`).join("")}</select>
+        <div class="phact"><select id="rtpl"><option value="">Start from a template…</option>${tpl.map((x) => `<option value="${x.id}">${this._esc(x.label)}</option>`).join("")}</select>
         <button class="xbtn ghost sm" id="rimp">Import…</button><button class="xbtn ghost sm" id="rexp" ${prog.tiers.length ? "" : "disabled"}>Export</button>
         <button class="xbtn run" id="radd">＋ Add tier</button></div></div>
-      <div style="display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:14px">
+      <div class="rgrid">
         <div class="card"><h3>Tiers</h3><div class="sub">Only one is in force at a time. Manual runs are checked against it too.</div>
           ${none}${tiers}${empty}
           <div style="margin-top:16px">
@@ -1334,7 +1383,7 @@ class WatershedPanel extends HTMLElement {
     };
     const ctl = this._control();
     return `<div class="ph"><div><h2>Conditions</h2><div class="sub">Link what Home Assistant already knows to how Watershed waters. No automations or scripts.</div></div>
-        <div style="display:flex;gap:8px;align-items:center"><button class="xbtn ghost sm" id="cimp">Import…</button><button class="xbtn ghost sm" id="cexp" ${rules.length ? "" : "disabled"}>Export</button>
+        <div class="phact"><button class="xbtn ghost sm" id="cimp">Import…</button><button class="xbtn ghost sm" id="cexp" ${rules.length ? "" : "disabled"}>Export</button>
         <button class="xbtn run" id="cadd">＋ Add sensor</button></div></div>
       ${ctl.enabled ? "" : `<div class="warn" style="margin-bottom:14px">Conditions are read and shown here, but they only change watering once watering control is on in the integration's options.</div>`}
       <div class="card cnow"><b style="font-size:13px">Right now</b><span id="cnow" style="display:contents">${this._nowChips(this._cond.effect)}</span>
