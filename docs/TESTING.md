@@ -1,0 +1,148 @@
+# Watershed test list
+
+Two parts: what you can check now, in winter, with nothing reaching the controller,
+and what has to wait for spring with the water on.
+
+## Where the results show up
+
+Watershed writes what it would send (dry run) or did send (live) to the Home
+Assistant log. Those lines are at INFO level, which Home Assistant hides by default.
+Turn them on one of two ways:
+
+- **Quick (one session):** Settings → Devices & Services → Watershed → ⋮ → **Enable
+  debug logging**. Do the tests, then choose **Disable debug logging**; Home
+  Assistant downloads the log file. Open it and search for `watershed`.
+- **Always on:** add to `configuration.yaml`, then restart:
+
+  ```yaml
+  logger:
+    default: warning
+    logs:
+      custom_components.watershed: info
+  ```
+
+  Then read them at Settings → System → Logs → **Show raw logs** (search `watershed`).
+
+What the lines look like:
+
+- Dry run: `[dry-run] POST /job/schedule/start {'v': 1, 'op': 'run_desc', ...}`
+- Live: `POST /job/schedule/start -> 200` (any 2xx is accepted; 4xx means refused)
+- Runner problems show as warnings, e.g. `runner: no descriptor for zone N: ...` if
+  a head can't be read
+
+The panel also shows results on screen: a green or amber line under the zone tiles or
+in the zone settings card, e.g. "Seeding off: logged (dry run), the controller is
+unchanged."
+
+---
+
+## Now (winter, dry run: nothing is sent)
+
+### Setup
+- [ ] HACS: update Watershed to v0.22.x, restart Home Assistant.
+- [ ] Settings tab → Controller card shows the same version.
+- [ ] Turn on INFO logging (above).
+- [ ] Integration options (Settings → Devices & Services → Watershed → Configure):
+      **Enable watering control** on, **Dry run** on.
+- [ ] Settings tab → Master backup says it has been taken. Download a copy and keep it.
+
+### Panel behaviour
+- [ ] Tabs are Yard, Zones, Plan, Restrictions, Map editor, Settings, left-aligned,
+      and the tab row doesn't move as you switch tabs.
+- [ ] Header shows Idle, and Stop all is dimmed.
+- [ ] Zones: each tile shows the right shape. Full-circle heads say nothing extra;
+      corner and edge heads say "90° arc", "180° arc" and so on.
+- [ ] Compare each zone's shape with the Irrigreen app. If they're mirror images, flip
+      **Zone shapes** in Settings.
+- [ ] Zone 1 shows a 36.5 ft throw warning. Check that zone in the app: if the app
+      also shows about 36 ft, the warning is just strict; if it shows less, the
+      distance units are off. Tell me which.
+- [ ] Leave the Zones tab open for a minute: nothing jumps or flickers when it
+      refreshes (every 10 s).
+
+### Restrictions
+- [ ] Restrictions → "Start from a template…" → **Basic town template**.
+- [ ] Set **Your address** to odd or even.
+- [ ] Tap **Level 2**. The header shows "Level 2 (Yellow) · off season" (it's outside
+      May–Sep).
+- [ ] To preview it in force: click **All year** under Season, then tap Level 2 again.
+      Plan → This week shows only your odd or even dates, with runs inside 6–9 PM.
+- [ ] Hover over each level: the right-hand panel shows what it does to this week.
+- [ ] Edit a level (✎): change hours, save; the rule line updates. Add a test tier,
+      then delete it.
+- [ ] Put the season back to 05-01 → 09-30 when you're done.
+
+### Plan
+- [ ] Plan → Zones: set passes and pass length for each zone, then **Save plan**.
+- [ ] Change something without saving and wait a minute: it still says "Unsaved
+      changes" and your edit is still there.
+- [ ] This week and Today fill in. Runs end at the end of each window.
+
+### Manual runs (dry run)
+- [ ] Zones → **Run…** on a zone. Switch between 1/2/3 passes and Minutes; duration,
+      finish time and the restriction line all update.
+- [ ] With Level 3 in force (season set to All year), the sheet says manual watering
+      isn't allowed and offers **Run anyway**. Put the tier back afterwards.
+- [ ] Start a 1-pass run. The tile switches to Printing with a countdown, and the
+      header shows Watering. In the log: `[dry-run] POST /job/schedule/start ...`.
+- [ ] When it ends (or when you press **Stop all**), the log shows
+      `[dry-run] POST /igsprinkler/N/action {'action': 'exit_all'}` and
+      `[dry-run] POST /job/exit {}`.
+- [ ] That zone's page → In the plan now counts the pass(es).
+
+### Zone settings (dry run)
+- [ ] Zone page → Zone settings: toggle Double coverage, Seeding and Flow restrictor
+      (the last asks you to confirm). Each shows "logged (dry run)" and the log shows
+      `[dry-run] POST /sprinkler_pref/N {...}`. The values on screen don't change,
+      because the controller wasn't changed.
+
+### Scheduled watering (dry run)
+- [ ] With no tier in force (or out of season), add a window on Plan → Your own limits
+      that starts a few minutes from now, and give one zone 1 pass. Save.
+- [ ] At the start of the window, the log shows the runner's
+      `[dry-run] POST /job/schedule/start ...`, and the pass is credited on the Plan
+      tab afterwards.
+- [ ] Remove the test window afterwards.
+
+---
+
+## Spring (water on, after the system is de-winterized)
+
+Do these with someone watching the yard. Keep Stop all within reach.
+
+### Go live carefully
+- [ ] Integration options: turn **Dry run** off. Header still shows Idle.
+- [ ] In the Irrigreen app, turn off the controller's own schedules (Settings tab
+      warns if one is still on) so the yard isn't watered twice.
+
+### First runs
+- [ ] Run… one zone for **1 pass**. The log shows `POST /job/schedule/start -> 2xx`
+      and the head waters its stored shape. If you get 4xx instead, send me the log
+      lines.
+- [ ] Press **Stop all** mid-run: the head stops within a couple of seconds.
+- [ ] Run one pass to the end: the head stops by itself when the time is up.
+- [ ] Time one real pass per zone with a stopwatch and put it in Plan → Pass length.
+- [ ] Watch a corner or edge head. Does it sweep, drop the spray and swing back, or
+      something else? Tell me so the animation matches.
+- [ ] Put a few straight-sided cups on one zone for one pass and measure the depth.
+      This replaces the ~0.05 in per pass estimate.
+
+### Zone settings, live
+- [ ] Toggle Double coverage on one zone; the Irrigreen app shows the change. Toggle
+      it back.
+- [ ] Turn Seeding on for a zone; the app shows seeding with the same end date. Turn it
+      off.
+- [ ] Only if a restrictor is really fitted or removed: change Flow restrictor and
+      check the head's throw afterwards.
+
+### Scheduled watering, live
+- [ ] Set a short window and give a couple of zones 1 pass each. They run in order and
+      finish at the window's end, then the Plan tab credits the passes.
+- [ ] With a restriction tier in force (in season), the plan only waters on allowed days
+      and hours, and Run… respects it.
+
+### Deeper control tests (see CONTROL_DESIGN.md)
+- [ ] Live play (watering a pattern without saving it to the head).
+- [ ] Whether `play` waters the points sent or the stored shape.
+- [ ] Leaving the head's editor without saving has no side effects.
+- [ ] How long a head waits idle before it retracts.

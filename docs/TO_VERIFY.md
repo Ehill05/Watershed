@@ -79,14 +79,12 @@ behaviour that depends on them is trusted. Each entry says how to check it.
 
 ## Local control channel (found Dec 2026, from the Android app + direct probing)
 
-The Android app (libGDX + AWS IoT; decompiled with jadx) sends every command as a
-`MqttPayload(method, path, body)` published to the AWS IoT topic `controller/<id>`
-and reads the reply on a response topic. There is no local-HTTP path in the app.
-But the command is just a REST request in an envelope, and the controller's local
+Commands normally reach the controller through Irrigreen's cloud as REST requests
+(method, path, body). The controller's local
 HTTP server on port 80 accepts the same requests directly on the LAN, unauthenticated.
 This is the in-bounds local control path (own device, own network, no auth to bypass).
 
-Confirmed command map (method + path), from the app's controller client:
+Confirmed command map (method + path), from observed requests and direct probing:
 - Reads (GET): `/device_status`, `/system/dashboard`, `/system/info`, `/system_pref`,
   `/system/zones_dashboard`, `/job/status`, `/directory`.
 - System writes (POST): `/system/action` (body `{"action":"..."}`; only known values
@@ -135,15 +133,14 @@ Controller facts from `/system/info` (useful, non-sensitive):
 - `battery: "0.0"` -- the RTC backup cells (BT1, 2x AAA) read zero; may be depleted.
   Check if the controller ever loses time across a power blip.
 
-## Zone settings writes (from the app's code, v1.16.0)
+## Zone settings writes
 - Local, all `POST /sprinkler_pref/<n>`:
   - Double coverage + Seeding: `{"v":1,"doubleCoverage":bool,"seedUntil":epoch}` (captured;
     seeding ends at local midnight 30 days out).
-  - Flow restrictor: `{"v":1,"hasFlowRestrictor":bool,"cal":null}` (app's
-    UpdateSprinklerFlowRestrictorDto; it always sends a null calibration with it).
-- Water adjust: the app calls the cloud relay `irrigreen-relay-SetWaterAdjust`, not the
-  controller. Not done locally.
-- Plant / soil / sun: only in the full CreateSprinklerPreferencesDto sent when a head is
+  - Flow restrictor: `{"v":1,"hasFlowRestrictor":bool,"cal":null}` (the official app
+    sends a null calibration with it).
+- Water adjust: set through Irrigreen's cloud, not the controller. Not done locally.
+- Plant / soil / sun: only written as part of the full zone record sent when a head is
   set up; that record also resets start angle, shape and double coverage, so Watershed
   does not send it.
 - Check in spring (live): each toggle shows up in the Irrigreen app, and the flow

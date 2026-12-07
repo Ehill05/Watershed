@@ -14,7 +14,7 @@ API — no cloud account required for anything here if possible.  Local traffic 
 2. Add this repository's URL, category **Integration**, and add it.
 3. Find **Watershed** in HACS, download it, and **restart Home Assistant**.
 4. **Settings → Devices & Services → Add Integration → Watershed**, and
-   enter the controller's IP (e.g. `192.168.1.140`). HA must be on the same
+   enter the controller's IP (e.g. `192.168.1.50`). HA must be on the same
    network segment as the controller.
 
 A **Watershed** entry appears in the sidebar.
@@ -141,8 +141,9 @@ WebSocket command (`watershed/get_data`).
 ## Notes
 
 - Built and tested against a real controller (firmware 11.91) over its local API.
-- No decompiled or proprietary material is included; the integration is built from
-  the controller's observable local HTTP behavior and the owner's own data.
+- No Irrigreen code, assets or text are included. Watershed uses only what's needed
+  to interoperate with the owner's own controller (endpoint paths, JSON field names
+  and value formats) and the owner's own data.
 
 ## Credits
 

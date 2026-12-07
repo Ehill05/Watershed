@@ -42,7 +42,7 @@ async def _ping_id(session: aiohttp.ClientSession, ip: str, timeout: float) -> s
 
 
 def _subnet_base(reference_host: str) -> str | None:
-    """'192.168.1.140' -> '192.168.1'. None if it isn't a dotted IPv4."""
+    """'192.168.1.50' -> '192.168.1'. None if it isn't a dotted IPv4."""
     parts = reference_host.strip().split(".")
     if len(parts) != 4 or not all(p.isdigit() and 0 <= int(p) <= 255 for p in parts):
         return None

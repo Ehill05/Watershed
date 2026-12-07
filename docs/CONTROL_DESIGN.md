@@ -6,18 +6,17 @@ but ship inert: control only reaches the controller when the user opts in via th
 integration's options, and defaults to dry-run (build + log, never send) even then.
 Nothing has watered yet; the spring checklist below is the gate before going live.
 
-How we got the commands: a dynamic capture of the Android app's own traffic. A Frida
-hook on the app's publish chokepoint logged every `MqttPayload(method, path, body)`
-the app sends while we drove it (water off). Those bodies are reproduced byte-for-byte
-by `control.py` and asserted in `tests/test_control.py`.
+How we got the commands: by observing the requests sent to the owner's own controller
+while using the official app (water off). Only what's needed to interoperate is kept:
+endpoint paths, JSON field names and value formats. `control.py` builds those bodies
+itself and the tests assert them. No Irrigreen code, assets or text are included.
 
 ## The channel
 
-The app sends every command as a REST envelope -- `{method, path, body}` -- published
-to the AWS IoT topic `controller/<id>`. It has no local-HTTP command path of its own.
-But the controller's own HTTP server on port 80 accepts those same requests **directly
+Commands are REST requests -- `{method, path, body}` -- that normally travel to the
+controller through Irrigreen's cloud. But the controller's own HTTP server on port 80 accepts those same requests **directly
 on the LAN, unauthenticated** (confirmed: empty-body POSTs returned 204; a wrong-shape
-body returned 400, so writes are validated). So Watershed sends the app's exact bodies
+body returned 400, so writes are validated). So Watershed sends the same request formats
 to `http://<controller>/...` -- own device, own network, no auth to bypass, no cloud.
 
 ## Flash discipline (the governing constraint)

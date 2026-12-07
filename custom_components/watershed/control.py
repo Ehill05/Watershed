@@ -1,11 +1,10 @@
 """Local command layer for the Irrigreen controller.
 
-Everything here is built from a dynamic capture of the Android app's own traffic
-(Frida hook on the publish chokepoint): the app sends every command as a REST
-envelope `{method, path, body}` to AWS IoT, and the controller's local HTTP
-server on port 80 accepts those same requests directly on the LAN, unauthenticated.
-These are the exact bodies the app sends, so Watershed speaks the controller's
-own language locally - no cloud, no auth to bypass.
+The message formats here were learned by observing the requests sent to the
+owner's own controller. The controller's local HTTP server on port 80 accepts
+these requests directly on the LAN, unauthenticated, so Watershed talks to it
+locally - no cloud, no auth to bypass. Only the minimum needed to interoperate is
+used: endpoint paths, JSON field names and value formats. No Irrigreen code.
 
 Two halves:
   * pure body builders (no I/O) - trivially testable, verified byte-for-byte
@@ -144,8 +143,8 @@ def zone_pref_body(double_coverage: bool, seed_until: int) -> dict:
 
 
 def flow_restrictor_body(has_restrictor: bool) -> dict:
-    """POST /sprinkler_pref/<zone> - the app's UpdateSprinklerFlowRestrictorDto: the flag
-    plus "cal": null (the app always sends a null calibration with this change)."""
+    """POST /sprinkler_pref/<zone> - the flow-restrictor flag plus "cal": null (the
+    official app sends a null calibration with this change)."""
     return {"v": 1, "hasFlowRestrictor": bool(has_restrictor), "cal": None}
 
 

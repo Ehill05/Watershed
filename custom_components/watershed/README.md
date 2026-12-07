@@ -17,7 +17,7 @@ Manual: copy `custom_components/watershed/` into your Home Assistant
 `config/custom_components/` folder and restart Home Assistant.
 
 Then: Settings → Devices & Services → Add Integration → **Watershed**,
-and enter the controller's IP (e.g. `192.168.1.140`). Home Assistant must be on
+and enter the controller's IP (e.g. `192.168.1.50`). Home Assistant must be on
 the same network segment as the controller.
 
 ## Entities
