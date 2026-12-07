@@ -38,11 +38,13 @@ unchanged."
 
 ## Now (winter, dry run: nothing is sent)
 
+Checked items were confirmed from the Home Assistant log of Dec 7, 2026.
+
 ### Setup
-- [ ] HACS: update Watershed to v0.22.x, restart Home Assistant.
+- [x] HACS: update Watershed to v0.22.x, restart Home Assistant.
 - [ ] Settings tab → Controller card shows the same version.
-- [ ] Turn on INFO logging (above).
-- [ ] Integration options (Settings → Devices & Services → Watershed → Configure):
+- [x] Turn on INFO logging (above).
+- [x] Integration options (Settings → Devices & Services → Watershed → Configure):
       **Enable watering control** on, **Dry run** on.
 - [ ] Settings tab → Master backup says it has been taken. Download a copy and keep it.
 
@@ -83,18 +85,20 @@ unchanged."
       finish time and the restriction line all update.
 - [ ] With Level 3 in force (season set to All year), the sheet says manual watering
       isn't allowed and offers **Run anyway**. Put the tier back afterwards.
-- [ ] Start a 1-pass run. The tile switches to Printing with a countdown, and the
+- [x] Start a 1-pass run. The tile switches to Printing with a countdown, and the
       header shows Watering. In the log: `[dry-run] POST /job/schedule/start ...`.
-- [ ] When it ends (or when you press **Stop all**), the log shows
+- [x] When it ends (or when you press **Stop all**), the log shows
       `[dry-run] POST /igsprinkler/N/action {'action': 'exit_all'}` and
       `[dry-run] POST /job/exit {}`.
 - [ ] That zone's page → In the plan now counts the pass(es).
 
 ### Zone settings (dry run)
-- [ ] Zone page → Zone settings: toggle Double coverage, Seeding and Flow restrictor
-      (the last asks you to confirm). Each shows "logged (dry run)" and the log shows
-      `[dry-run] POST /sprinkler_pref/N {...}`. The values on screen don't change,
-      because the controller wasn't changed.
+Zone page → Zone settings: each toggle shows "logged (dry run)" and the log shows
+`[dry-run] POST /sprinkler_pref/N {...}`. The values on screen don't change, because
+the controller wasn't changed.
+- [x] Double coverage
+- [x] Seeding (end date is midnight 30 days out)
+- [ ] Flow restrictor (asks you to confirm first)
 
 ### Scheduled watering (dry run)
 - [ ] With no tier in force (or out of season), add a window on Plan → Your own limits
