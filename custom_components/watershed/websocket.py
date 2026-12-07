@@ -21,7 +21,7 @@ from .const import (
     DOMAIN, WS_BACKUP_DOWNLOAD, WS_BACKUP_SUMMARY, WS_CHECK_MANUAL, WS_CONTROL_STATUS,
     WS_GET_DATA, WS_GET_MAP, WS_GET_RESTRICTIONS, WS_GET_SCHEDULE, WS_RESTRICTIONS_PREVIEW,
     WS_RUN_ZONE, WS_SAVE_MAP, WS_SAVE_RESTRICTIONS, WS_SAVE_SCHEDULE, WS_SCHEDULE_PREVIEW,
-    WS_SCHEDULE_WEEK, WS_SET_TIER, WS_STOP,
+    WS_SCHEDULE_WEEK, WS_SET_TIER, WS_SET_ZONE_PREF, WS_STOP,
 )
 from .control import WatershedControlError
 from . import plan as planmod
@@ -400,6 +400,64 @@ async def _ws_restrictions_preview(hass: HomeAssistant, connection, msg) -> None
     connection.send_result(msg["id"], payload)
 
 
+@websocket_api.require_admin
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_SET_ZONE_PREF,
+    vol.Required("zone"): vol.All(int, vol.Range(min=1, max=64)),
+    vol.Optional("double_coverage"): bool,
+    vol.Optional("seed_until"): vol.All(int, vol.Range(min=0)),
+    vol.Optional("flow_restrictor"): bool,
+})
+@websocket_api.async_response
+async def _ws_set_zone_pref(hass: HomeAssistant, connection, msg) -> None:
+    """Change a zone's Double coverage / Seeding on the controller.
+
+    Gated like watering (off / dry run / live). A live write needs the master
+    backup to exist first, so the original settings are always recoverable.
+    """
+    coordinator = _first_coordinator(hass)
+    if coordinator is None or coordinator.data is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    control = getattr(coordinator, "control", None)
+    if control is None or not control.enabled:
+        connection.send_error(msg["id"], "control_disabled",
+                              "Changing zone settings needs watering control on in the integration's options.")
+        return
+    pref = coordinator.data.zone_prefs.get(msg["zone"])
+    if pref is None:
+        connection.send_error(msg["id"], "not_ready", "This zone's settings haven't been read yet; try again shortly.")
+        return
+    if not control.dry_run and await async_load_master(hass, coordinator.controller_id) is None:
+        connection.send_error(msg["id"], "no_backup",
+                              "The master backup hasn't been taken yet, so Watershed won't change controller settings.")
+        return
+    double = msg.get("double_coverage", pref.double_coverage)
+    seed = msg.get("seed_until", pref.seed_until)
+    flow = msg.get("flow_restrictor")
+    if flow is not None and ("double_coverage" in msg or "seed_until" in msg):
+        connection.send_error(msg["id"], "invalid", "Change the flow restrictor on its own.")
+        return
+    now = dt_util.now().timestamp()
+    if flow is None and seed and not (now < seed <= now + 366 * 86400):
+        connection.send_error(msg["id"], "invalid", "Seeding must end in the future, within a year.")
+        return
+    try:
+        if flow is not None:      # the app's own flow-restrictor write (separate body)
+            result = await control.async_set_flow_restrictor(msg["zone"], flow)
+        else:
+            result = await control.async_set_zone_pref(msg["zone"], double, seed)
+    except WatershedControlError as err:
+        connection.send_error(msg["id"], "control_error", str(err))
+        return
+    if result.accepted:
+        coordinator.api.invalidate_zone_prefs()
+        await coordinator.async_request_refresh()
+    connection.send_result(msg["id"], {"zone": msg["zone"], "sent": result.sent, "accepted": result.accepted,
+                                       "dry_run": result.detail == "dry-run", "detail": result.detail,
+                                       "double_coverage": double, "seed_until": seed, "flow_restrictor": flow})
+
+
 def async_register_ws(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _ws_get_data)
     websocket_api.async_register_command(hass, _ws_get_map)
@@ -418,3 +476,4 @@ def async_register_ws(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _ws_set_tier)
     websocket_api.async_register_command(hass, _ws_restrictions_preview)
     websocket_api.async_register_command(hass, _ws_check_manual)
+    websocket_api.async_register_command(hass, _ws_set_zone_pref)

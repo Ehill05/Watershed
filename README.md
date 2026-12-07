@@ -50,7 +50,10 @@ and a Stop all button.
   **Run…** opens a run sheet: pick passes (or minutes), see when it finishes, whether
   the active restriction allows it (with a "Run anyway" for when you know better), and
   how it counts toward the plan. Each zone has its own page: shape, place in the plan,
-  run history and the controller's settings.
+  run history, and its settings: Double coverage, Seeding and Flow restrictor can be
+  switched there (the same local writes the Irrigreen app makes; dry run logs them
+  instead). Water adjust is set through Irrigreen's cloud and plant/soil/sun only when a
+  head is set up, so those are shown read-only.
 - **Plan**: this week at a glance (day colours), today's timeline with runs packed to
   finish at the end of each window, passes per zone, pass length and priority, and your
   own windows, allowed days and goal period (used when no restriction is in force).

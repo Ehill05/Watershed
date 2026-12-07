@@ -54,6 +54,9 @@ def _path_action(term: int) -> str:
 def _path_shape(term: int) -> str:
     return f"/igsprinkler/{int(term)}/shape"      # CONFIG WRITE -> flash
 
+def _path_zone_pref(zone: int) -> str:
+    return f"/sprinkler_pref/{int(zone)}"         # CONFIG WRITE -> flash (double coverage, seeding)
+
 # The only POST targets Watershed is ever allowed to send. Anything destructive
 # (/system/action clear_credentials/roll_offline, credential writes, etc.) is
 # deliberately absent, so a bug can't reach it even if the gate is open.
@@ -133,11 +136,26 @@ def action_body(action: str) -> dict:
     return {"action": str(action)}
 
 
+def zone_pref_body(double_coverage: bool, seed_until: int) -> dict:
+    """POST /sprinkler_pref/<zone> - exactly what the Irrigreen app sends when either
+    Double coverage or Seeding is toggled (both fields, always together). seed_until
+    is epoch seconds when seed mode ends, 0 = off."""
+    return {"v": 1, "doubleCoverage": bool(double_coverage), "seedUntil": max(0, int(seed_until))}
+
+
+def flow_restrictor_body(has_restrictor: bool) -> dict:
+    """POST /sprinkler_pref/<zone> - the app's UpdateSprinklerFlowRestrictorDto: the flag
+    plus "cal": null (the app always sends a null calibration with this change)."""
+    return {"v": 1, "hasFlowRestrictor": bool(has_restrictor), "cal": None}
+
+
 def _path_allowed(path: str) -> bool:
     if path in (PATH_RUN_NOW, PATH_PROGRAMMING, PATH_EXIT, PATH_JOB_STATUS):
         return True
     if path.startswith("/igsprinkler/"):
         return path.endswith(_ALLOWED_IG_SUFFIXES)
+    if path.startswith("/sprinkler_pref/"):
+        return path[len("/sprinkler_pref/"):].isdigit()
     return False
 
 
@@ -268,6 +286,14 @@ class WatershedControl:
                                 ang_den: int = DEFAULT_ANG_DEN) -> CommandResult:
         """Write a zone's stored shape. CONFIG WRITE -> flash. Swap-fallback only."""
         return await self._post(_path_shape(term), shape_body(start_angle_num, points, ang_den))
+
+    async def async_set_zone_pref(self, zone: int, double_coverage: bool, seed_until: int) -> CommandResult:
+        """Set a zone's Double coverage and Seeding (flash write, same as the app)."""
+        return await self._post(_path_zone_pref(zone), zone_pref_body(double_coverage, seed_until))
+
+    async def async_set_flow_restrictor(self, zone: int, has_restrictor: bool) -> CommandResult:
+        """Set whether a head has a flow restrictor (flash write, same body as the app)."""
+        return await self._post(_path_zone_pref(zone), flow_restrictor_body(has_restrictor))
 
     async def async_read_shape_raw(self, zone: int) -> dict:
         """Read a zone's stored shape unparsed - used to save/restore for the swap fallback."""

@@ -12,7 +12,7 @@
  */
 
 // Irrigreen spec: programmable throw 5-30 ft per head.
-const WS_VERSION = "0.22.0";
+const WS_VERSION = "0.22.1";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -659,9 +659,14 @@ class WatershedPanel extends HTMLElement {
         <div class="act"><button class="xbtn stop" style="flex:1" data-stop="1" ${ctl ? "" : "disabled"}>■ Stop</button></div></div>`;
     const last = this._lastZoneRun(n);
     return `${days}${art}<div class="tbody"><div class="zname">${n} · ${this._esc(m.name)}</div>
-        <div class="meta">${last ? "Idle · last ran " + last : "Idle"}<br>Typical pass ${this._mmss(this._passSecs(n))}${sh && !PF.full(sh) ? ` · ${Math.round(sh.span[1] - sh.span[0])}° arc` : ""}</div>
+        <div class="meta">${last ? "Idle · last ran " + last : "Idle"}${this._seedChip(n)}<br>Typical pass ${this._mmss(this._passSecs(n))}${sh && !PF.full(sh) ? ` · ${Math.round(sh.span[1] - sh.span[0])}° arc` : ""}</div>
         ${nx ? `<div class="meta" style="color:var(--blue)">Next ${this._whenText(nx.start)} (plan)</div>` : ""}
         <div class="act"><button class="xbtn run" style="flex:1" data-run="${n}" ${ctl ? "" : "disabled title=\"Turn on watering control in the integration's options\""}>▶ Run…</button></div></div>`;
+  }
+  _seedChip(n) {
+    const p = ((this._data || {}).zone_prefs || {})[String(n)]; if (!p) return "";
+    const seed = p.seed_until && p.seed_until * 1000 > Date.now();
+    return (seed ? ` \u00b7 <span style="color:var(--amber)">seeding</span>` : "") + (p.double_coverage ? ` \u00b7 double coverage` : "");
   }
   _lastZoneRun(n) {
     const z = ((((this._data || {}).run_log || {}).zones) || {})[String(n)]; const r = z && z.recent && z.recent[0];
@@ -708,6 +713,7 @@ class WatershedPanel extends HTMLElement {
     const b = body.querySelector("[data-zback]"); if (b) b.addEventListener("click", () => { this._zonePage = null; this._renderBody(); });
     body.querySelectorAll(".zhead [data-run]").forEach((el) => el.addEventListener("click", () => this._openRunSheet(+el.dataset.run)));
     body.querySelectorAll(".zhead [data-stop]").forEach((el) => el.addEventListener("click", () => this._stopAll()));
+    if (this._zonePage != null) this._wireZonePrefs(this._zonePage);
   }
   _zoneDetail(n) {
     if (!this._data) return `<div class="muted">Loading…</div>`;
@@ -732,15 +738,66 @@ class WatershedPanel extends HTMLElement {
             ${pz && pz.passes ? row("Passes", `${g ? g.delivered + " of " : ""}${pz.passes} per ${(this._sched.period || "week")} · each ${this._mmss(pz.pass_seconds)}`) + row("Waters on", DAYS(this._weekDays(n))) + row("Next", nx ? this._whenText(nx.start) : "—")
               : `<div class="sub" style="margin-top:6px">Not in the plan yet. Add passes for it on the Plan tab.</div>`}</div>
           ${this._runHistoryCard(n)}
-          <div class="card"><h3>Controller settings</h3><div class="sub">Read from the controller. Change these in the Irrigreen app for now.</div>
-            ${p ? `<div class="grid2" style="gap:0 28px;margin-top:6px"><div>${row("Plant", this._esc(this._pretty(p.plant)))}${row("Soil", this._esc(this._pretty(p.soil, "soil")))}${row("Sun", this._esc(this._pretty(p.sun, "sun")))}${row("Flow restrictor", p.has_flow_restrictor ? "Yes" : "No")}</div>
-              <div>${row("Water adjust", p.water_adjust != null ? Math.round(p.water_adjust * 100) + "%" : "—")}${row("Double coverage", p.double_coverage ? "On" : "Off")}${row("Seeding", this._esc(this._seedText(p)))}</div></div>`
-              : `<div class="muted" style="margin-top:8px">Zone settings not read yet (they refresh every 15 minutes).</div>`}</div>
+          <div class="card" id="zprefs">${this._zonePrefsInner(n)}</div>
         </div>
       </div>${this._ctlMsgHtml()}`;
   }
+  /* Zone settings the controller accepts from Watershed: Double coverage and Seeding
+     (the same write the Irrigreen app makes). The rest are read-only for now. */
+  _zonePrefsInner(n) {
+    const p = ((this._data || {}).zone_prefs || {})[String(n)];
+    if (!p) return `<h3>Zone settings</h3><div class="sub" style="margin-top:6px">Not read from the controller yet (zone settings refresh every 15 minutes).</div>`;
+    const row = (k, v) => `<div class="xkv"><span>${k}</span><span>${v}</span></div>`, c = this._control(), dis = !c.enabled || this._zpBusy;
+    const seedOn = p.seed_until && p.seed_until * 1000 > Date.now();
+    const seg = (key, on) => `<div class="xseg"><button class="${on ? "" : "on"}" data-zp="${key}" data-v="0" ${dis ? "disabled" : ""}>Off</button><button class="${on ? "on" : ""}" data-zp="${key}" data-v="1" ${dis ? "disabled" : ""}>On</button></div>`;
+    const until = seedOn ? new Date((p.seed_until - 1) * 1000) : null;   // seedUntil = midnight after the last day
+    const msg = this._zpMsg && this._zpMsg.n === n ? `<div class="${this._zpMsg.ok ? "note" : "warn"}" style="margin-top:8px">${this._esc(this._zpMsg.text)}</div>` : "";
+    return `<h3>Zone settings</h3><div class="sub">${c.enabled ? (c.dry_run ? "Dry run: changes are logged, not sent to the controller." : "Changes are saved to the controller, the same way the Irrigreen app does.") : "Turn on watering control in the integration's options to change these."}</div>
+      <div class="opt" style="margin-top:4px"><div><b>Double coverage</b><div class="sub">Two passes over every spot each time the zone runs</div></div>${seg("dc", p.double_coverage)}</div>
+      <div class="opt"><div><b>Seeding</b><div class="sub">${seedOn ? `Faster sweep so new seed isn't washed out \u00b7 until <input type="date" id="zpseed" value="${this._localDate(until)}" ${dis ? "disabled" : ""} style="padding:2px 6px">` : "Faster sweep so new seed isn't washed out (30 days when turned on)"}</div></div>${seg("seed", seedOn)}</div>
+      <div class="opt"><div><b>Flow restrictor</b><div class="sub">Whether this head has a flow restrictor fitted</div></div>${seg("flow", p.has_flow_restrictor)}</div>
+      ${msg}
+      <div class="sub" style="margin:14px 0 2px;font-weight:600">Set in the Irrigreen app</div>
+      <div class="sub" style="margin-bottom:4px">Water adjust goes through Irrigreen's cloud, and plant, soil and sun are only written when a head is set up, so Watershed can't change these locally.</div>
+      <div class="grid2" style="gap:0 28px"><div>${row("Plant", this._esc(this._pretty(p.plant)))}${row("Soil", this._esc(this._pretty(p.soil, "soil")))}</div>
+        <div>${row("Sun", this._esc(this._pretty(p.sun, "sun")))}${row("Water adjust", p.water_adjust != null ? Math.round(p.water_adjust * 100) + "%" : "\u2014")}</div></div>`;
+  }
+  _wireZonePrefs(n) {
+    const box = this.shadowRoot.getElementById("zprefs"); if (!box) return;
+    const midnight = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return Math.round(x.getTime() / 1000); };
+    box.querySelectorAll("[data-zp]").forEach((b) => b.addEventListener("click", () => {
+      const on = b.dataset.v === "1";
+      if (b.dataset.zp === "dc") this._setZonePref(n, { double_coverage: on });
+      else if (b.dataset.zp === "flow") {
+        const p = ((this._data || {}).zone_prefs || {})[String(n)];
+        if (p && !!p.has_flow_restrictor !== on && confirm(`Mark this head as ${on ? "having" : "not having"} a flow restrictor? Watershed sends the same change the Irrigreen app does, including its empty calibration value, so only change it if the hardware changed.`)) this._setZonePref(n, { flow_restrictor: on });
+      }
+      else { const d = new Date(); d.setDate(d.getDate() + 29); /* ends at midnight 30 days out, like the app */ this._setZonePref(n, { seed_until: on ? midnight(d) + 86400 : 0 }); }
+    }));
+    const sd = box.querySelector("#zpseed");
+    if (sd) sd.addEventListener("change", () => { if (sd.value) this._setZonePref(n, { seed_until: midnight(sd.value + "T12:00") + 86400 }); });
+  }
+  async _setZonePref(n, patch) {
+    const p = ((this._data || {}).zone_prefs || {})[String(n)]; if (!p || this._zpBusy) return;
+    const cur = { double_coverage: !!p.double_coverage, seed_until: p.seed_until && p.seed_until * 1000 > Date.now() ? p.seed_until : 0 };
+    const flowOnly = patch.flow_restrictor != null;
+    const next = flowOnly ? { flow_restrictor: patch.flow_restrictor } : Object.assign({}, cur, patch);
+    if (!flowOnly && next.double_coverage === cur.double_coverage && next.seed_until === cur.seed_until) return;
+    this._zpBusy = true; this._zpMsg = { n, ok: true, text: "Saving\u2026" }; this._redrawZonePrefs(n);
+    try {
+      const r = await this._hass.connection.sendMessagePromise(Object.assign({ type: "watershed/set_zone_pref", zone: n }, next));
+      const what = flowOnly ? `Flow restrictor ${next.flow_restrictor ? "on" : "off"}` : patch.double_coverage != null ? `Double coverage ${next.double_coverage ? "on" : "off"}` : next.seed_until ? `Seeding until ${new Date((next.seed_until - 86400) * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : "Seeding off";
+      this._zpMsg = { n, ok: r.accepted || r.dry_run, text: r.dry_run ? `${what}: logged (dry run), the controller is unchanged.` : r.accepted ? `${what}: saved to the controller.` : `${what}: not accepted${r.detail ? " \u2014 " + r.detail : ""}.` };
+      if (r.accepted) { if (flowOnly) p.has_flow_restrictor = next.flow_restrictor; else Object.assign(p, next); setTimeout(() => this._refresh(), 1500); }
+    } catch (e) { this._zpMsg = { n, ok: false, text: e && e.code === "unauthorized" ? "Only Home Assistant admins can change zone settings." : this._wsErr(e) }; }
+    this._zpBusy = false; this._redrawZonePrefs(n);
+  }
+  _redrawZonePrefs(n) { const box = this.shadowRoot.getElementById("zprefs"); if (box) { box.innerHTML = this._zonePrefsInner(n); this._wireZonePrefs(n); } }
   _zoneDetailLive() {
     const n = this._zonePage, r = this.shadowRoot, rs = this._runState(n), ctl = this._control().enabled;
+    const zp = r.getElementById("zprefs"), p = ((this._data || {}).zone_prefs || {})[String(n)];
+    const zk = JSON.stringify([p && p.double_coverage, p && p.seed_until, p && p.has_flow_restrictor, this._control().status]);
+    if (zp && !this._zpBusy && zp.dataset.k !== zk && !(r.activeElement && r.activeElement.id === "zpseed")) { zp.dataset.k = zk; zp.innerHTML = this._zonePrefsInner(n); this._wireZonePrefs(n); }
     const st = r.getElementById("zdstate"), btn = r.getElementById("zdbtn"); if (!st) return;
     st.textContent = rs ? "● Printing" : "Idle"; st.className = "xchip state " + (rs ? "c-live" : "c-idle");
     const want = rs ? "stop" : "run";

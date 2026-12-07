@@ -123,6 +123,10 @@ class WatershedApi:
             zone_shapes=dict(self._zone_shapes),
         )
 
+    def invalidate_zone_prefs(self) -> None:
+        """Re-read zone settings on the next poll (after Watershed changes one)."""
+        self._zone_prefs_at = 0.0
+
     async def _refresh_zone_prefs(self, zone_numbers: list[int]) -> None:
         """Read /sprinkler_pref/<n> and /shape/<n> sequentially. A read that fails keeps its last value."""
         for n in zone_numbers:

@@ -134,3 +134,17 @@ Controller facts from `/system/info` (useful, non-sensitive):
   possible if ever needed; not needed now that local HTTP control works).
 - `battery: "0.0"` -- the RTC backup cells (BT1, 2x AAA) read zero; may be depleted.
   Check if the controller ever loses time across a power blip.
+
+## Zone settings writes (from the app's code, v1.16.0)
+- Local, all `POST /sprinkler_pref/<n>`:
+  - Double coverage + Seeding: `{"v":1,"doubleCoverage":bool,"seedUntil":epoch}` (captured;
+    seeding ends at local midnight 30 days out).
+  - Flow restrictor: `{"v":1,"hasFlowRestrictor":bool,"cal":null}` (app's
+    UpdateSprinklerFlowRestrictorDto; it always sends a null calibration with it).
+- Water adjust: the app calls the cloud relay `irrigreen-relay-SetWaterAdjust`, not the
+  controller. Not done locally.
+- Plant / soil / sun: only in the full CreateSprinklerPreferencesDto sent when a head is
+  set up; that record also resets start angle, shape and double coverage, so Watershed
+  does not send it.
+- Check in spring (live): each toggle shows up in the Irrigreen app, and the flow
+  restrictor change doesn't disturb the head's throw.
