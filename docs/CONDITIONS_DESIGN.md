@@ -76,6 +76,48 @@ Each card shows its live state: "Yarbo: docked · not holding", "Rain next 24 h:
 - Zone tiles: "held (soil wet)".
 - Log: one INFO line when a condition starts or stops affecting watering.
 
+## Starter packs (defaults, like the restriction templates)
+
+Load a pack, map its entities, then edit freely. Values are starting points drawn
+from extension-service guidance and the defaults of common smart controllers.
+
+### Weather: "Standard lawn"
+| Rule | Default | Action | Basis |
+|---|---|---|---|
+| Rain fell | >= 0.25 in in the last 24 h (gauge, or the weather entity) | skip the day; counts as watered | Rachio skips at 1/8 in over 48 h; extension advice is to skip after about 1/2 in. 1/4 in sits between. |
+| Wet week | >= 1.0 in in the last 7 days | skip the day; counts as watered | Lawns need about 1 in a week, rain or irrigation. Needs a gauge with a weekly total; off if none. |
+| Rain expected | >= 0.25 in forecast in the next 24 h, chance >= 70% | skip the day; carry forward | Hydrawise skips at 80% chance; Rachio at 1/8 in. Carry forward so a missed forecast isn't lost water. |
+| Freezing | <= 35 F | hold | Rachio's freeze skip defaults to 32 F (range 32-45); 35 F adds margin for ground frost. |
+| Windy | >= 15 mph | hold | EPA WaterSense: don't water when windy (no number given). Long-throw rotors drift. |
+| Cool day | forecast high < 77 F | scale -30% | Hydrawise default. |
+| Hot day | forecast high > 86 F | scale +30% | Hydrawise default. |
+
+### Moisture: "Soil moisture probe" (one rule pair per probe and zone)
+- Pick the soil type; the "wet" line starts at its field capacity (volumetric water
+  content, Virginia Tech BSE-339): loamy sand 16%, sandy loam 21%, loam 27%,
+  silt loam 30%, clay loam 29%.
+- Soil wet: reading >= wet line -> skip the day for that zone; carry forward.
+- Soil dry: reading <= 60% of the wet line -> add 1 pass (a starting point; adjust).
+- Calibrate: consumer probes rarely read true VWC. Button "Set wet line from now",
+  used about 24 h after a deep soak (the field-capacity method in UF/IFAS AE437).
+- If the probe is unavailable: ignore (default).
+
+### Mower: "Robot mower"
+- Mowing / returning -> hold all zones until docked. Unavailable -> ignore.
+
+### Yard activity
+- Person or motion in the yard -> stop now, then hold 10 min (off by default; pick the zones).
+
+## Import and export (sharing)
+- Export a rule, a section or everything as a small JSON file. Restriction tiers
+  get the same Export / Import buttons.
+- Entity IDs are replaced by roles on export (`{weather}`, `{rain_gauge}`,
+  `{mower}`, `{moisture:1}`), and zone numbers by roles where a rule names zones,
+  so a shared file contains no one's entity names or layout.
+- Import shows the rules, asks which of your entities fill each role (with
+  suggestions by device class), and lets you merge or replace.
+- Files carry a schema version; newer fields are ignored by older Watershed.
+
 ## Rain credit (user's choice, per rain rule)
 Each rain rule (and any rule whose action is skip_today) has a setting for what the
 skipped watering means:
