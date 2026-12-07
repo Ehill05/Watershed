@@ -43,3 +43,31 @@ async def async_load_map(hass: HomeAssistant, controller_id: str) -> dict[str, A
 
 async def async_save_map(hass: HomeAssistant, controller_id: str, layout: dict[str, Any]) -> None:
     await _store(hass, controller_id).async_save(layout)
+
+
+# --- watering schedule config (the user's plan) ---------------------------
+def _schedule_store(hass: HomeAssistant, controller_id: str) -> Store:
+    return Store(hass, STORAGE_VERSION, f"{DOMAIN}_schedule_{controller_id}")
+
+
+async def async_load_schedule(hass: HomeAssistant, controller_id: str) -> dict[str, Any] | None:
+    data = await _schedule_store(hass, controller_id).async_load()
+    return data if isinstance(data, dict) else None
+
+
+async def async_save_schedule(hass: HomeAssistant, controller_id: str, cfg: dict[str, Any]) -> None:
+    await _schedule_store(hass, controller_id).async_save(cfg)
+
+
+# --- coverage ledger (passes delivered this period; survives restarts) -----
+def _ledger_store(hass: HomeAssistant, controller_id: str) -> Store:
+    return Store(hass, STORAGE_VERSION, f"{DOMAIN}_ledger_{controller_id}")
+
+
+async def async_load_ledger(hass: HomeAssistant, controller_id: str) -> dict[str, Any]:
+    data = await _ledger_store(hass, controller_id).async_load()
+    return data if isinstance(data, dict) else {"period_key": None, "zones": {}}
+
+
+async def async_save_ledger(hass: HomeAssistant, controller_id: str, ledger: dict[str, Any]) -> None:
+    await _ledger_store(hass, controller_id).async_save(ledger)

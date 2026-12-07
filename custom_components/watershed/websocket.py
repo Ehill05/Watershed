@@ -14,13 +14,20 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
+from homeassistant.util import dt as dt_util
+
 from .backup import async_load_master, summarize
 from .const import (
     DOMAIN, WS_BACKUP_DOWNLOAD, WS_BACKUP_SUMMARY, WS_CONTROL_STATUS,
-    WS_GET_DATA, WS_GET_MAP, WS_RUN_ZONE, WS_SAVE_MAP, WS_STOP,
+    WS_GET_DATA, WS_GET_MAP, WS_GET_SCHEDULE, WS_RUN_ZONE, WS_SAVE_MAP,
+    WS_SAVE_SCHEDULE, WS_SCHEDULE_PREVIEW, WS_STOP,
 )
 from .control import WatershedControlError
-from .storage import async_load_map, async_save_map
+from . import plan as planmod
+from .storage import (
+    async_load_ledger, async_load_map, async_load_schedule,
+    async_save_map, async_save_schedule,
+)
 
 
 def _first_coordinator(hass: HomeAssistant):
@@ -178,6 +185,49 @@ async def _ws_stop(hass: HomeAssistant, connection, msg) -> None:
     })
 
 
+@websocket_api.websocket_command({vol.Required("type"): WS_GET_SCHEDULE})
+@websocket_api.async_response
+async def _ws_get_schedule(hass: HomeAssistant, connection, msg) -> None:
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    saved = await async_load_schedule(hass, coordinator.controller_id)
+    cfg = planmod.validate(saved) if saved else dict(planmod.DEFAULT_SCHEDULE)
+    connection.send_result(msg["id"], {"schedule": cfg})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_SAVE_SCHEDULE,
+    vol.Required("schedule"): dict,
+})
+@websocket_api.async_response
+async def _ws_save_schedule(hass: HomeAssistant, connection, msg) -> None:
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    cfg = planmod.validate(msg["schedule"])
+    await async_save_schedule(hass, coordinator.controller_id, cfg)
+    connection.send_result(msg["id"], {"schedule": cfg})
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_SCHEDULE_PREVIEW})
+@websocket_api.async_response
+async def _ws_schedule_preview(hass: HomeAssistant, connection, msg) -> None:
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    saved = await async_load_schedule(hass, coordinator.controller_id)
+    cfg = planmod.validate(saved) if saved else dict(planmod.DEFAULT_SCHEDULE)
+    ledger = await async_load_ledger(hass, coordinator.controller_id)
+    # Naive local time: the plan/windows layer works in local wall-clock.
+    preview = planmod.build_preview(cfg, dt_util.now().replace(tzinfo=None), ledger)
+    connection.send_result(msg["id"], preview)
+
+
 def async_register_ws(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _ws_get_data)
     websocket_api.async_register_command(hass, _ws_get_map)
@@ -187,3 +237,6 @@ def async_register_ws(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _ws_control_status)
     websocket_api.async_register_command(hass, _ws_run_zone)
     websocket_api.async_register_command(hass, _ws_stop)
+    websocket_api.async_register_command(hass, _ws_get_schedule)
+    websocket_api.async_register_command(hass, _ws_save_schedule)
+    websocket_api.async_register_command(hass, _ws_schedule_preview)

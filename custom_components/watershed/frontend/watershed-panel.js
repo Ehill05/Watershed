@@ -23,6 +23,8 @@ const DEMO_DWELL = 4.5;      // seconds of demo time each zone waters
 const FT_PER_M = 3.28084, M_PER_DEG = 111320;
 const OBSTACLE_TYPES = { house: "#8892a0", bed: "#7a9a5a", patio: "#b6a06a", other: "#9a7db0" };
 const DEFAULT_SETTINGS = { hideSchedules: false, shapeCCW: false, throwMode: "psi", psi: 60, throwFt: 30, layers: { heads: true, zones: true, areas: true, obstacles: true } };
+const DEFAULT_SCHED = { period: "week", windows: [{ start: "04:00", end: "07:00" }], allowed: { rule: "all", weekdays: [], interval: 1, anchor: null }, zones: {} };
+const RULE_LABELS = [["all", "Every allowed day"], ["odd", "Odd calendar days"], ["even", "Even calendar days"], ["weekdays", "Specific weekdays"], ["interval", "Every N days"]];
 const PRETTY = { grass_cool_weather: "Cool-season grass", grass_warm_weather: "Warm-season grass", sun_all: "Full sun", sun_partial: "Partial sun", sun_shade: "Shade" };
 const OSM_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const ESRI_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
@@ -171,6 +173,7 @@ class WatershedPanel extends HTMLElement {
     this._edit = false; this._sub = "areas"; this._headTool = "place"; this._zoneTool = "fit";
     this._mode = "view"; this._selZone = null; this._zonePage = null; this._showIds = false;
     this._lmap = null; this._anchor = null; this._saveMsg = ""; this._dirty = false;
+    this._ctlMsg = null; this._ctlBusy = false;   // watering-control feedback + in-flight guard
   }
   set hass(h) {
     this._hass = h;
@@ -333,7 +336,7 @@ class WatershedPanel extends HTMLElement {
   }
   _renderNav() {
     const nav = this.shadowRoot.getElementById("nav"); if (!nav) return;
-    const tabs = [["yard", "Yard"], ["zones", "Zones"], ["editor", "Map editor"]];
+    const tabs = [["yard", "Yard"], ["zones", "Zones"], ["plan", "Watering plan"], ["editor", "Map editor"]];
     if (!this._settings().hideSchedules) tabs.push(["schedule", "Irrigreen schedules"]);
     tabs.push(["profiles", "Profiles"], ["settings", "Settings"]);
     if (this._tab === "schedule" && this._settings().hideSchedules) this._tab = "yard";
@@ -357,6 +360,7 @@ class WatershedPanel extends HTMLElement {
     if (this._tab === "editor") { this._edit = true; return this._renderMap(body); }
     if (this._error && (this._tab === "zones" || this._tab === "schedule")) { body.innerHTML = `<div class="err">${this._esc(this._error)}</div>`; return; }
     if (this._tab === "zones") { body.innerHTML = this._zonePage != null ? this._zoneDetail(this._zonePage) : this._zonesList(); this._wireZones(); }
+    else if (this._tab === "plan") { body.innerHTML = this._planPage(); this._wirePlan(); }
     else if (this._tab === "schedule") body.innerHTML = this._schedule();
     else if (this._tab === "profiles") { if (!this._map) { body.innerHTML = `<div class="muted">Loading...</div>`; return; } body.innerHTML = this._profiles(); this._wireProfiles(); }
     else if (this._tab === "settings") { body.innerHTML = this._settingsPage(); this._wireSettings(); }
@@ -455,6 +459,7 @@ class WatershedPanel extends HTMLElement {
             ${p ? row("Double coverage", p.double_coverage ? "On" : "Off") + row("Seeding", this._esc(this._seedText(p))) + row("Water adjust", p.water_adjust != null ? p.water_adjust : "—")
               + row("Plant", this._esc(this._pretty(p.plant))) + row("Soil", this._esc(this._pretty(p.soil, "soil"))) + row("Sun", this._esc(this._pretty(p.sun, "sun")))
               + row("Flow restrictor", p.has_flow_restrictor ? "Yes" : "No") : `<div class="muted" style="margin-top:8px">Zone settings not read yet (they refresh every 15 minutes).</div>`}</div>
+          ${this._controlCard(n)}
           ${hide || !bars ? "" : `<div class="card" style="margin-bottom:12px"><h3>Irrigreen schedules</h3><div class="sub">Passes per controller schedule.</div><div class="revs" style="max-width:240px">${bars}</div></div>`}
           ${this._runHistoryCard(n)}
           <div class="card"><h3>Water usage</h3><div class="sub">Not measured yet — needs a flow figure per pass; arrives with the usage/cost work.</div></div>
@@ -465,6 +470,154 @@ class WatershedPanel extends HTMLElement {
     const body = this.shadowRoot.getElementById("body"); if (!body) return;
     body.querySelectorAll("[data-zone]").forEach((el) => el.addEventListener("click", () => { this._zonePage = parseInt(el.dataset.zone, 10); this._renderBody(); }));
     const b = body.querySelector("[data-zback]"); if (b) b.addEventListener("click", () => { this._zonePage = null; this._renderBody(); });
+    body.querySelectorAll("[data-run]").forEach((el) => el.addEventListener("click", (ev) => { ev.stopPropagation(); this._runZone(parseInt(el.dataset.run, 10)); }));
+    const sb = body.querySelector("[data-stop]"); if (sb) sb.addEventListener("click", (ev) => { ev.stopPropagation(); this._stopAll(); });
+  }
+
+  /* ---------- watering control (gated; see control.py) ---------- */
+  _control() { return (this._data && this._data.control) || { status: "disabled", enabled: false, dry_run: true }; }
+  _controlBadge() {
+    const c = this._control();
+    const map = { disabled: ["Control off", "#8CA0AD", "#13241c", "#1d3a2c"],
+                  "dry-run": ["Dry run", "#f2c879", "#2a2214", "#5a4520"],
+                  live: ["Live", "#52d07a", "#132a16", "#1d5c43"] };
+    const [label, col, bg, bd] = map[c.status] || map.disabled;
+    return `<span class="pill" style="margin-left:8px;color:${col};background:${bg};border-color:${bd}">${label}</span>`;
+  }
+  _controlCard(n) {
+    const c = this._control();
+    const msg = this._ctlMsg ? `<div class="${this._ctlMsg.ok ? "note" : "warn"}" style="margin-top:8px">${this._esc(this._ctlMsg.text)}</div>` : "";
+    let inner;
+    if (!c.enabled) {
+      inner = `<div class="muted" style="margin-top:8px">Watering control is off. Turn it on in the integration's options (Settings → Devices &amp; Services → Watershed → Configure), then reload.</div>`;
+    } else {
+      const dry = c.dry_run ? `<div class="warn" style="margin:8px 0">Dry run: commands are logged in Home Assistant, not sent to the controller. Clear <b>Dry run</b> in options to go live.</div>` : "";
+      const dis = this._ctlBusy ? "disabled" : "";
+      inner = `${dry}<div style="display:flex;gap:8px;margin-top:8px">
+        <button class="b save" data-run="${n}" ${dis}>Run now</button>
+        <button class="b" data-stop="1" style="border-color:#512;color:#f6a" ${dis}>Stop</button></div>`;
+    }
+    return `<div class="card" style="margin-bottom:12px"><h3>Control${this._controlBadge()}</h3>
+      <div class="sub">Run or stop this zone on the controller over your LAN.</div>${inner}${msg}</div>`;
+  }
+  async _runZone(n) {
+    this._ctlBusy = true; this._ctlMsg = null; this._renderBody();
+    try {
+      const r = await this._hass.connection.sendMessagePromise({ type: "watershed/run_zone", zone: n });
+      const how = r.accepted ? "sent to the controller" : (r.detail === "dry-run" ? "logged (dry run)" : "not accepted" + (r.detail ? " — " + r.detail : ""));
+      this._ctlMsg = { ok: !!(r.accepted || r.detail === "dry-run"), text: `Zone ${n}: run ${how}.` };
+    } catch (e) { this._ctlMsg = { ok: false, text: this._wsErr(e) }; }
+    this._ctlBusy = false; this._renderBody();
+  }
+  async _stopAll() {
+    this._ctlBusy = true; this._ctlMsg = null; this._renderBody();
+    try {
+      const r = await this._hass.connection.sendMessagePromise({ type: "watershed/stop" });
+      this._ctlMsg = { ok: !!(r.accepted || r.detail === "dry-run"),
+        text: r.detail === "dry-run" ? "Stop logged (dry run)." : (r.accepted ? "Stop sent to the controller." : "Stop not accepted" + (r.detail ? " — " + r.detail : "")) };
+    } catch (e) { this._ctlMsg = { ok: false, text: this._wsErr(e) }; }
+    this._ctlBusy = false; this._renderBody();
+  }
+  _wsErr(e) {
+    if (e && e.code === "control_disabled") return e.message || "Watering control is off — enable it in the integration's options.";
+    return (e && e.message) ? e.message : "Command failed.";
+  }
+
+  /* ---------- watering plan (scheduling config; see plan.py) ---------- */
+  async _loadSchedule() {
+    try { const r = await this._hass.connection.sendMessagePromise({ type: "watershed/get_schedule" }); this._sched = r.schedule; }
+    catch (e) { this._sched = JSON.parse(JSON.stringify(DEFAULT_SCHED)); }
+    await this._loadPreview();
+    if (this._tab === "plan") this._renderBody();
+  }
+  async _loadPreview() {
+    try { this._preview = await this._hass.connection.sendMessagePromise({ type: "watershed/schedule_preview" }); }
+    catch (e) { this._preview = null; }
+  }
+  _sec(s) { s = Math.max(0, Math.round(s)); const m = Math.floor(s / 60); return m + ":" + String(s % 60).padStart(2, "0"); }
+  _hm(iso) { return iso && iso.length >= 16 ? iso.slice(11, 16) : (iso || ""); }
+  _planPage() {
+    if (!this._data) return `<div class="muted">Loading...</div>`;
+    if (!this._sched) { this._loadSchedule(); return `<div class="muted">Loading plan...</div>`; }
+    const s = this._sched, a = s.allowed || {};
+    const per = (p, l) => `<label style="margin-right:14px"><input type="radio" name="period" value="${p}" ${s.period === p ? "checked" : ""}> ${l}</label>`;
+    const ruleOpts = RULE_LABELS.map(([v, l]) => `<option value="${v}" ${a.rule === v ? "selected" : ""}>${l}</option>`).join("");
+    const wd = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((n, i) => `<label style="margin-right:10px"><input type="checkbox" data-wd="${i}" ${(a.weekdays || []).includes(i) ? "checked" : ""}> ${n}</label>`).join("");
+    const wdBlock = a.rule === "weekdays" ? `<div style="margin-top:8px">${wd}</div>` : "";
+    const ivBlock = a.rule === "interval" ? `<div style="margin-top:8px">Every <input type="number" id="interval" min="1" value="${a.interval || 1}" style="width:60px"> days, starting <input type="date" id="anchor" value="${a.anchor || ""}"></div>` : "";
+    const wins = (s.windows || []).map((w, i) => `<div class="winrow" data-wi="${i}" style="display:flex;gap:8px;align-items:center;margin-top:6px"><input type="time" data-wstart value="${w.start}"><span class="muted">to</span><input type="time" data-wend value="${w.end}"><button class="b" data-wdel="${i}" style="border-color:#512;color:#f6a">Remove</button></div>`).join("");
+    const zrows = this._data.zones.map((z) => { const zc = (s.zones || {})[String(z.zone)] || {}; const nm = zc.name || this._zoneMeta(z.zone).name;
+      return `<tr data-zrow="${z.zone}"><td style="padding:4px 8px 4px 0">${z.zone}. ${this._esc(nm)}</td>
+        <td style="padding:4px 8px"><input type="number" min="0" data-zf="passes" value="${zc.passes || 0}" style="width:60px"></td>
+        <td style="padding:4px 8px"><input type="number" min="0" step="5" data-zf="pass_seconds" value="${zc.pass_seconds || 0}" style="width:80px"></td>
+        <td style="padding:4px 8px"><input type="number" data-zf="priority" value="${zc.priority || 0}" style="width:60px"></td></tr>`; }).join("");
+    const ctl = this._control();
+    const gate = ctl.enabled ? "" : `<div class="warn" style="margin-bottom:12px">This plan is saved, but scheduled watering only runs once you enable watering control in the integration's options. Until then it's planning only.</div>`;
+    return `<h2 style="font-size:18px;margin:0 0 4px">Watering plan</h2>
+      <div class="note" style="margin:0 0 12px">Watershed waters in passes (one sweep of a head). Set how many passes each zone needs per period and how long one pass takes, the days watering is allowed, and the time windows. The plan finishes each window as close to its end as possible and carries anything unfinished to the next allowed day.</div>
+      ${gate}
+      <div class="zpage">
+        <div>
+          <div class="card" style="margin-bottom:12px"><h3>Period</h3><div class="sub">The cycle each zone's pass goal is counted over.</div>
+            <div style="margin-top:8px">${per("day", "Day")}${per("week", "Week")}${per("month", "Month")}</div></div>
+          <div class="card" style="margin-bottom:12px"><h3>Allowed days</h3><div class="sub">Watering restrictions.</div>
+            <div style="margin-top:8px"><select id="rule">${ruleOpts}</select></div>${wdBlock}${ivBlock}</div>
+          <div class="card"><h3>Time windows</h3><div class="sub">When watering may run on an allowed day.</div>${wins}
+            <button class="b" id="winadd" style="margin-top:8px">Add window</button></div>
+        </div>
+        <div>
+          <div class="card" style="margin-bottom:12px"><h3>Per-zone goals</h3><div class="sub">Passes per period, seconds per pass, and priority (lower runs first).</div>
+            <table style="margin-top:8px;border-collapse:collapse"><tr class="muted" style="font-size:12px"><td>Zone</td><td style="padding:0 8px">Passes</td><td style="padding:0 8px">Sec/pass</td><td style="padding:0 8px">Priority</td></tr>${zrows}</table></div>
+          <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><button class="b save" id="plansave">${this._planMsg || "Save plan"}</button></div>
+          ${this._previewPanel()}
+        </div>
+      </div>`;
+  }
+  _previewPanel() {
+    const p = this._preview; if (!p) return `<div class="card"><h3>Preview</h3><div class="muted" style="margin-top:8px">Save the plan to see today's schedule.</div></div>`;
+    const f = p.forecast;
+    const status = f.on_track ? `<span class="pill run" style="margin-left:8px">On track</span>` : `<span class="pill err" style="margin-left:8px">Short ${this._sec(f.short_seconds)}</span>`;
+    const wins = p.windows_today.length ? p.windows_today.map((w) => `${this._hm(w.start)}–${this._hm(w.end)}`).join(", ") : (p.allowed_today ? "none left today" : "not an allowed day");
+    const rows = p.assignments.length ? p.assignments.map((a) => `<div class="kv"><span>${this._hm(a.start)} · Zone ${a.zone} ${this._esc(a.name)}</span><span>${this._sec(a.seconds)}</span></div>`).join("")
+      : `<div class="muted" style="margin-top:8px">Nothing scheduled in the remaining windows today.</div>`;
+    const carry = p.carry_passes ? `<div class="sub" style="margin-top:8px">${p.carry_passes} pass${p.carry_passes === 1 ? "" : "es"} carry to the next allowed day.</div>` : "";
+    return `<div class="card"><h3>Today${status}</h3><div class="sub">Windows today: ${this._esc(wins)}.</div><div style="margin-top:8px">${rows}</div>${carry}</div>`;
+  }
+  _collectPlan() {
+    const r = this.shadowRoot.getElementById("body"); const q = (s) => r.querySelector(s), qa = (s) => Array.from(r.querySelectorAll(s));
+    const period = (q('input[name="period"]:checked') || {}).value || "week";
+    const rule = (q("#rule") || {}).value || "all";
+    const weekdays = qa("[data-wd]").filter((c) => c.checked).map((c) => parseInt(c.dataset.wd, 10));
+    const interval = parseInt(((q("#interval") || {}).value) || "1", 10);
+    const anchor = ((q("#anchor") || {}).value) || null;
+    const windows = qa(".winrow").map((row) => ({ start: row.querySelector("[data-wstart]").value, end: row.querySelector("[data-wend]").value }));
+    const zones = {};
+    qa("[data-zrow]").forEach((tr) => { const z = tr.dataset.zrow; const g = (f) => (tr.querySelector(`[data-zf="${f}"]`) || {}).value;
+      const prev = (this._sched.zones || {})[z] || {};
+      zones[z] = { name: prev.name || this._zoneMeta(parseInt(z, 10)).name, passes: parseInt(g("passes") || "0", 10), pass_seconds: parseFloat(g("pass_seconds") || "0"), priority: parseInt(g("priority") || "0", 10) };
+    });
+    return { period, allowed: { rule, weekdays, interval, anchor }, windows, zones };
+  }
+  _wirePlan() {
+    const body = this.shadowRoot.getElementById("body"); if (!body || !this._sched) return;
+    const rule = body.querySelector("#rule");
+    if (rule) rule.addEventListener("change", () => { this._sched = this._collectPlan(); this._renderBody(); });
+    const add = body.querySelector("#winadd");
+    if (add) add.addEventListener("click", () => { this._sched = this._collectPlan(); (this._sched.windows = this._sched.windows || []).push({ start: "20:00", end: "22:00" }); this._renderBody(); });
+    body.querySelectorAll("[data-wdel]").forEach((b) => b.addEventListener("click", () => { this._sched = this._collectPlan(); this._sched.windows.splice(parseInt(b.dataset.wdel, 10), 1); this._renderBody(); }));
+    const save = body.querySelector("#plansave");
+    if (save) save.addEventListener("click", () => this._savePlan());
+  }
+  async _savePlan() {
+    this._sched = this._collectPlan();
+    this._planMsg = "Saving..."; const b = this.shadowRoot.getElementById("plansave"); if (b) b.textContent = this._planMsg;
+    try {
+      const r = await this._hass.connection.sendMessagePromise({ type: "watershed/save_schedule", schedule: this._sched });
+      this._sched = r.schedule; this._planMsg = "Saved";
+      await this._loadPreview();
+    } catch (e) { this._planMsg = (e && e.code === "unauthorized") ? "Need admin to save" : "Save failed"; }
+    this._renderBody();
+    setTimeout(() => { this._planMsg = ""; if (this._tab === "plan") { const bb = this.shadowRoot.getElementById("plansave"); if (bb) bb.textContent = "Save plan"; } }, 2500);
   }
 
   _schedule() {
