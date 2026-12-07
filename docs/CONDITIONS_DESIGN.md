@@ -1,0 +1,94 @@
+# Conditions: mower, weather and sensors (design for the next builds)
+
+Goal: Home Assistant owns everything that decides *whether, when and how much* to
+water. Users link entities they already have to Watershed actions in the panel,
+with no automations or scripts to write.
+
+## One model for everything
+
+A **condition** links one Home Assistant entity to a Watershed action:
+
+```
+condition = {
+  id, name, kind: "mower" | "weather" | "sensor",
+  entity: "<entity_id>",            # any HA entity (weather.*, sensor.*, binary_sensor.*, lawn_mower.* ...)
+  attribute: null | "<attr>",       # optional, e.g. a forecast or temperature attribute
+  test: {op: "is" | "is_not" | ">=" | "<=" | "between", value(s)},
+  window: null | {lookahead_h} | {lookback_h},   # weather: forecast ahead or rain already fallen
+  action: "hold" | "skip_today" | "stop_now" | "scale" | "add_passes",
+  amount: null | percent | passes,
+  zones: "all" | [zone, ...],
+  if_unavailable: "ignore" | "hold",
+  enabled: true
+}
+```
+
+Actions:
+
+| Action | What Watershed does |
+|---|---|
+| hold | Don't start anything while true; resume when it clears (the plan re-packs) |
+| skip_today | Drop today's runs for the zones; passes carry forward (or count as met, see Rain credit) |
+| stop_now | Stop the running zone immediately, then behave like hold |
+| scale | Multiply the amount (pass goal or pass length) by `amount`% while true |
+| add_passes | Add `amount` passes this period while true (heat, dry soil) |
+
+Precedence: restriction tiers first (a condition can never water outside a tier);
+then stop_now > hold > skip_today > scale/add_passes. Several scale rules multiply.
+
+## Panel: the Conditions section (Plan tab, or its own tab if it grows)
+
+Three sections are there by default, each with an empty preset card, plus a button
+to add more:
+
+### Mower
+- Pick the mower entity (`lawn_mower.*` or any entity), the state(s) that mean
+  "mowing" (picked from that entity's real states), and the action (default hold).
+- Later: if the mower reports a position (zone or coordinates), map it to Watershed
+  zones and **reorder or delay only the zones it's in** instead of holding everything.
+
+### Weather
+- Pick a `weather.*` entity. Presets you can edit or remove:
+  - Rain expected: forecast precipitation ≥ X in within N h (optionally at ≥ P% chance) → skip_today or scale
+  - Rain fell: precipitation ≥ X in in the last N h (from a gauge sensor or the weather entity) → skip_today
+  - Freezing: temperature ≤ X → hold
+  - Windy: wind speed ≥ X → hold
+  - Hot: high ≥ X → add_passes or scale up
+
+### Sensors
+- Any entity, any state or number test, any action. Presets: soil moisture
+  high → skip that zone, moisture low → add a pass, person/motion in the yard → stop_now.
+
+### + Add sensor
+- Pick any entity. The editor reads its type and offers only tests that fit
+  (on/off for binary sensors, the real state list for enums, numeric comparisons
+  for numbers, with the unit shown). Pick the action and the zones. Done: no
+  automations.
+
+Each card shows its live state: "Yarbo: docked · not holding", "Rain next 24 h:
+0.4 in · would skip today".
+
+## Where it shows up
+- Header chip: "Held: Yarbo mowing", "Rain expected · −50%".
+- Plan → Today: held or skipped runs greyed out with the reason; week view applies
+  forecast rules to future days.
+- Run sheet: warns if a condition would hold or stop the run (with Run anyway).
+- Zone tiles: "held (soil wet)".
+- Log: one INFO line when a condition starts or stops affecting watering.
+
+## Rain credit (decide before building)
+When rain skips watering, does the rain count toward the period's pass goal (so the
+plan doesn't water extra to catch up), or do passes just carry forward? Counting it
+properly needs depth per pass (spring catch-cup test); until then a simple
+"rain ≥ X in counts as N passes" setting.
+
+## Engine notes
+- Pure module `conditions.py` (tested like restrictions.py): evaluate(conditions,
+  states, now) -> effect {hold, skip_zones, stop, scale, add}.
+- The HA layer reads states with `hass.states.get` and forecasts with the
+  `weather.get_forecasts` service (cached, refreshed every 30 min), and subscribes to
+  state changes of linked entities so stop_now reacts in seconds, not on the next tick.
+- Runner: checks the effect before every pass; stop_now uses the existing stop path.
+- Storage: `watershed_conditions_<controller>`; WS: get/save conditions, test a
+  condition against live state, list an entity's states for the editor.
+- Works in dry run, so it can all be tested this winter against real entities.
