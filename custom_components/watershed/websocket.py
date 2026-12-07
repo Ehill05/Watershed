@@ -22,13 +22,16 @@ from .const import (
     WS_GET_DATA, WS_GET_MAP, WS_GET_RESTRICTIONS, WS_GET_SCHEDULE, WS_RESTRICTIONS_PREVIEW,
     WS_RUN_ZONE, WS_SAVE_MAP, WS_SAVE_RESTRICTIONS, WS_SAVE_SCHEDULE, WS_SCHEDULE_PREVIEW,
     WS_SCHEDULE_WEEK, WS_SET_TIER, WS_SET_ZONE_PREF, WS_STOP,
+    WS_CHECK_RULE, WS_EXPORT_CONDITIONS, WS_FIND_ENTITIES, WS_GET_CONDITIONS, WS_IMPORT_CONDITIONS,
+    WS_LOAD_PACK, WS_SAVE_CONDITIONS,
 )
 from .control import WatershedControlError
+from . import conditions as cmod
 from . import plan as planmod
 from . import restrictions as rmod
 from .storage import (
     async_load_ledger, async_load_map, async_load_schedule,
-    async_save_map, async_save_restrictions, async_save_schedule,
+    async_save_conditions, async_save_map, async_save_restrictions, async_save_schedule,
 )
 
 
@@ -46,6 +49,18 @@ async def _plan_ctx(hass, coordinator):
     cfg = planmod.validate(saved) if saved else dict(planmod.DEFAULT_SCHEDULE)
     ledger = await async_load_ledger(hass, coordinator.controller_id)
     return cfg, ledger
+
+
+def _effect(coordinator) -> "cmod.Effect":
+    conds = getattr(coordinator, "conditions", None)
+    return conds.effect if conds else cmod.Effect()
+
+
+def _conditions_status(coordinator) -> dict:
+    eff = _effect(coordinator)
+    d = eff.to_dict()
+    d["count"] = len(getattr(getattr(coordinator, "conditions", None), "rules", []) or [])
+    return d
 
 
 def _active_run(coordinator) -> dict | None:
@@ -79,6 +94,7 @@ def _snapshot(coordinator) -> dict:
         "control": _control_status(coordinator),
         "active_run": _active_run(coordinator),
         "restrictions": rmod.status(_program(coordinator), _now()),
+        "conditions": _conditions_status(coordinator),
     }
 
 
@@ -211,6 +227,10 @@ async def _ws_run_zone(hass: HomeAssistant, connection, msg) -> None:
     if not chk["allowed"] and not msg["override"]:
         connection.send_error(msg["id"], "restricted", chk["reason"])
         return
+    held = _effect(coordinator).holds(msg["zone"])
+    if held and not msg["override"]:
+        connection.send_error(msg["id"], "held", "Held by a condition: " + ", ".join(held))
+        return
     runner = getattr(coordinator, "runner", None)
     if runner is None or not runner.claim():
         connection.send_error(msg["id"], "busy", "Something is already watering. Stop it first.")
@@ -289,12 +309,16 @@ async def _ws_schedule_preview(hass: HomeAssistant, connection, msg) -> None:
     cfg, ledger = await _plan_ctx(hass, coordinator)
     now = _now()
     eff, tier = rmod.effective_schedule(cfg, _program(coordinator), now.date())
-    preview = planmod.build_preview(eff, now, ledger)
+    ce = _effect(coordinator)
+    preview = planmod.build_preview(cmod.shape_plan(eff, ce), now, ledger)
     preview["tier"] = tier["name"] if tier else None
+    preview["conditions"] = ce.to_dict()
     connection.send_result(msg["id"], preview)
 
 
-def _week_payload(cfg: dict, ledger: dict, program: dict, now) -> dict:
+def _week_payload(cfg: dict, ledger: dict, program: dict, now, ce=None) -> dict:
+    if ce is not None:
+        cfg = cmod.shape_plan(cfg, ce)
     eff_fn = lambda d: rmod.effective_schedule(cfg, program, d)[0]
     week = planmod.build_week(cfg, now, ledger, eff_fn)
     goals = {z.zone: z for z in planmod.zone_goals(cfg, ledger)}
@@ -315,7 +339,9 @@ async def _ws_schedule_week(hass: HomeAssistant, connection, msg) -> None:
         connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
         return
     cfg, ledger = await _plan_ctx(hass, coordinator)
-    connection.send_result(msg["id"], _week_payload(cfg, ledger, _program(coordinator), _now()))
+    payload = _week_payload(cfg, ledger, _program(coordinator), _now(), _effect(coordinator))
+    payload["conditions"] = _effect(coordinator).to_dict()
+    connection.send_result(msg["id"], payload)
 
 
 @websocket_api.websocket_command({vol.Required("type"): WS_GET_RESTRICTIONS})
@@ -462,6 +488,171 @@ async def _ws_set_zone_pref(hass: HomeAssistant, connection, msg) -> None:
                                        "double_coverage": double, "seed_until": seed, "flow_restrictor": flow})
 
 
+# --------------------------------------------------------------------------- #
+# Conditions
+# --------------------------------------------------------------------------- #
+def _conds(hass, connection, msg):
+    coordinator = _first_coordinator(hass)
+    if coordinator is None or getattr(coordinator, "conditions", None) is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return None, None
+    return coordinator, coordinator.conditions
+
+
+async def _conditions_payload(coordinator) -> dict:
+    conds = coordinator.conditions
+    await conds.async_update(_now())
+    readings = {k: {kk: vv for kk, vv in v.items() if kk in ("value", "available", "unit", "note")}
+                for k, v in conds.readings.items()}
+    return {"rules": conds.rules, "effect": conds.effect.to_dict(), "readings": readings,
+            "packs": cmod.pack_list(), "soils": cmod.FIELD_CAPACITY,
+            "metrics": list(cmod.WEATHER_METRICS)}
+
+
+async def _store_rules(hass, coordinator, rules) -> dict:
+    clean = cmod.validate(rules)
+    await async_save_conditions(hass, coordinator.controller_id, clean)
+    coordinator.conditions.set_rules(clean)
+    return await _conditions_payload(coordinator)
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_GET_CONDITIONS})
+@websocket_api.async_response
+async def _ws_get_conditions(hass: HomeAssistant, connection, msg) -> None:
+    coordinator, conds = _conds(hass, connection, msg)
+    if conds is not None:
+        connection.send_result(msg["id"], await _conditions_payload(coordinator))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): WS_SAVE_CONDITIONS, vol.Required("rules"): list})
+@websocket_api.async_response
+async def _ws_save_conditions(hass: HomeAssistant, connection, msg) -> None:
+    coordinator, conds = _conds(hass, connection, msg)
+    if conds is not None:
+        connection.send_result(msg["id"], await _store_rules(hass, coordinator, msg["rules"]))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_LOAD_PACK, vol.Required("pack"): str,
+    vol.Optional("mapping", default={}): dict, vol.Optional("options", default={}): dict,
+})
+@websocket_api.async_response
+async def _ws_load_pack(hass: HomeAssistant, connection, msg) -> None:
+    coordinator, conds = _conds(hass, connection, msg)
+    if conds is None:
+        return
+    try:
+        new = cmod.from_pack(msg["pack"], msg["mapping"], conds.rules, msg["options"])
+    except KeyError:
+        connection.send_error(msg["id"], "unknown_pack", "No such starter pack.")
+        return
+    if not new:
+        connection.send_error(msg["id"], "nothing_mapped", "Pick at least one entity for the pack.")
+        return
+    payload = await _store_rules(hass, coordinator, conds.rules + new)
+    payload["added"] = [r["id"] for r in new]
+    connection.send_result(msg["id"], payload)
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_EXPORT_CONDITIONS,
+                                  vol.Optional("ids"): [str]})
+@websocket_api.async_response
+async def _ws_export_conditions(hass: HomeAssistant, connection, msg) -> None:
+    coordinator, conds = _conds(hass, connection, msg)
+    if conds is None:
+        return
+    rules = [r for r in conds.rules if not msg.get("ids") or r["id"] in msg["ids"]]
+    connection.send_result(msg["id"], cmod.export(rules))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_IMPORT_CONDITIONS, vol.Required("doc"): vol.Any(dict, str),
+    vol.Optional("mapping"): dict, vol.Optional("replace", default=False): bool,
+})
+@websocket_api.async_response
+async def _ws_import_conditions(hass: HomeAssistant, connection, msg) -> None:
+    """Without `mapping`: returns the roles the file needs. With it: imports."""
+    coordinator, conds = _conds(hass, connection, msg)
+    if conds is None:
+        return
+    import json as _json
+    try:
+        doc = _json.loads(msg["doc"]) if isinstance(msg["doc"], str) else msg["doc"]
+        if not isinstance(doc, dict) or doc.get("watershed") != "conditions":
+            raise ValueError("not a Watershed conditions file")
+        if msg.get("mapping") is None:
+            connection.send_result(msg["id"], {"roles": cmod.roles_in(doc),
+                                               "rules": [{"name": r.get("name"), "kind": r.get("kind")} for r in doc.get("rules", []) if isinstance(r, dict)]})
+            return
+        rules = cmod.import_doc(doc, msg["mapping"], conds.rules, msg["replace"])
+    except (ValueError, TypeError) as err:
+        connection.send_error(msg["id"], "bad_file", str(err))
+        return
+    connection.send_result(msg["id"], await _store_rules(hass, coordinator, rules))
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_CHECK_RULE, vol.Required("rule"): dict})
+@websocket_api.async_response
+async def _ws_check_rule(hass: HomeAssistant, connection, msg) -> None:
+    """Live preview for the rule editor: what this draft rule reads and does right now."""
+    coordinator, conds = _conds(hass, connection, msg)
+    if conds is None:
+        return
+    res = await conds.async_check(msg["rule"], _now())
+    rd = res["reading"]
+    connection.send_result(msg["id"], {"reading": {k: v for k, v in rd.items() if k in ("value", "available", "unit", "note")},
+                                       "live": res["live"]})
+
+
+_DOMAINS = {
+    "mower": ("lawn_mower", "vacuum", "sensor", "binary_sensor", "input_select", "input_boolean", "switch", "device_tracker"),
+    "weather": ("weather", "sensor"),
+    "sensor": ("sensor", "binary_sensor", "input_boolean", "input_number", "input_select", "switch", "person",
+               "device_tracker", "lawn_mower", "climate", "cover", "lock"),
+}
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_FIND_ENTITIES, vol.Optional("kind", default="sensor"): vol.In(list(_DOMAINS)),
+    vol.Optional("query", default=""): str, vol.Optional("entity"): str,
+})
+@websocket_api.async_response
+async def _ws_find_entities(hass: HomeAssistant, connection, msg) -> None:
+    """Entities to pick for a rule, with what kind of test fits each (number vs state)."""
+    def info(st) -> dict:
+        try:
+            float(st.state); numeric = True
+        except (TypeError, ValueError):
+            numeric = False
+        a = st.attributes
+        states = a.get("options") or (["on", "off"] if st.domain in ("binary_sensor", "input_boolean", "switch") else None)
+        if st.domain == "lawn_mower":
+            states = ["mowing", "docked", "paused", "returning", "error"]
+        return {"entity_id": st.entity_id, "name": a.get("friendly_name") or st.entity_id, "state": st.state,
+                "unit": a.get("unit_of_measurement"), "device_class": a.get("device_class"),
+                "numeric": numeric and st.domain not in ("binary_sensor",), "states": states,
+                "domain": st.domain}
+    if msg.get("entity"):
+        st = hass.states.get(msg["entity"])
+        connection.send_result(msg["id"], {"entities": [info(st)] if st else []})
+        return
+    q = msg["query"].lower().strip()
+    doms = _DOMAINS[msg["kind"]]
+    out = []
+    for st in hass.states.async_all():
+        if st.domain not in doms or st.entity_id.startswith(DOMAIN):
+            continue
+        name = str(st.attributes.get("friendly_name") or "")
+        if q and q not in st.entity_id.lower() and q not in name.lower():
+            continue
+        out.append(info(st))
+    out.sort(key=lambda e: (e["domain"] != doms[0], e["name"].lower()))
+    connection.send_result(msg["id"], {"entities": out[:60]})
+
+
 def async_register_ws(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _ws_get_data)
     websocket_api.async_register_command(hass, _ws_get_map)
@@ -481,3 +672,6 @@ def async_register_ws(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _ws_restrictions_preview)
     websocket_api.async_register_command(hass, _ws_check_manual)
     websocket_api.async_register_command(hass, _ws_set_zone_pref)
+    for cmd in (_ws_get_conditions, _ws_save_conditions, _ws_load_pack, _ws_export_conditions,
+                _ws_import_conditions, _ws_check_rule, _ws_find_entities):
+        websocket_api.async_register_command(hass, cmd)

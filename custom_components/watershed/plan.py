@@ -199,6 +199,10 @@ def build_preview(cfg: dict, now: datetime, ledger: dict | None = None) -> dict:
     today = windows.today_remaining_windows(now, allowed, daily)
     units, held = cap_units(_ordered_units(goals), cfg.get("max_passes_per_day"),
                             today_counts(ledger, now.date()))
+    # Zones a condition holds or skips right now get nothing today; their passes carry.
+    blocked = set(cfg.get("_blocked_today") or [])
+    held += [u for u in units if u[0] in blocked]
+    units = [u for u in units if u[0] not in blocked]
     assignments, leftover = windows.pack_windows(today, units)
     leftover = leftover + held
 
@@ -252,13 +256,17 @@ def build_week(cfg: dict, now: datetime, ledger: dict | None = None,
         if d < today or d > p_end or not day["allowed"]:
             out.append(day)
             continue
+        blocked: set = set()
         if d == today:
             wins = windows.today_remaining_windows(now, allowed, daily)
             already = today_counts(ledger, d)
+            blocked = set(cfg.get("_blocked_today") or [])
         else:
             wins = [w.on(d) for w in sorted(daily, key=lambda x: x.start_min)]
             already = {}
         units, held = cap_units(owed, c.get("max_passes_per_day"), already)
+        held += [u for u in units if u[0] in blocked]
+        units = [u for u in units if u[0] not in blocked]
         placed, left = windows.pack_windows(wins, units)
         owed = left + held
         day["runs"] = [{"zone": a.zone, "name": names.get(a.zone, ""),

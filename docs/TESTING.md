@@ -108,6 +108,21 @@ the controller wasn't changed.
       tab afterwards.
 - [ ] Remove the test window afterwards.
 
+### Conditions (dry run)
+- [ ] Conditions tab → Load standard weather rules: pick your weather entity (and a
+      rain gauge if you have one). The rules show live readings in °F, in and mph.
+- [ ] Link a mower. While it mows, the header shows **Held · Mowing**, zone tiles say
+      Held, and Run… offers only "Run anyway". It clears when the mower docks.
+- [ ] Add sensor → pick any binary sensor, make a Stop now rule for one zone, start a
+      dry-run timed run on that zone and flip the sensor: the log shows
+      `condition ...: stopping zone N` and the run ends.
+- [ ] Edit a rule: the purple preview updates as you change the numbers.
+- [ ] Export, then Import the file with Replace: the rules come back, mapped to the
+      entities you pick. Open the file: no entity ids or zone numbers.
+- [ ] Restrictions → Export / Import tiers round-trips; the file has no address setting.
+- [ ] Log lines to look for: `condition <name>: holding` / `cleared`, and
+      `condition rain_fell: counted {...}` when rain credit applies.
+
 ---
 
 ## Spring (water on, after the system is de-winterized)
@@ -144,6 +159,10 @@ Do these with someone watching the yard. Keep Stop all within reach.
       finish at the window's end, then the Plan tab credits the passes.
 - [ ] With a restriction tier in force (in season), the plan only waters on allowed days
       and hours, and Run… respects it.
+- [ ] After real rain, the Rain fell rule skips the day and (if set to Counts as
+      watered) the Plan tab shows the credited passes.
+- [ ] Moisture probe: about a day after a deep soak, note the reading and set the Soil
+      wet rule's line to it.
 
 ### Deeper control tests (see CONTROL_DESIGN.md)
 - [ ] Live play (watering a pattern without saving it to the head).

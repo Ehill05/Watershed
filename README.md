@@ -33,9 +33,9 @@ download a copy. Restoring it to the controller arrives with the control phase
 
 ## Screens
 
-Six tabs, left-aligned, at one width on every page so nothing shifts as you switch.
+Seven tabs, left-aligned, at one width on every page so nothing shifts as you switch.
 The header always shows the restriction tier in force, whether anything is watering,
-and a Stop all button.
+and a Stop all button, plus a Held chip when a condition is holding watering.
 
 - **Yard** (home): the map beside a status card. While a zone waters, the card
   "prints" that zone's shape: a tight jet sweeps from the head to the edge (full
@@ -64,7 +64,20 @@ and a Stop all button.
   template (a basic three-level town template is built in) or add your own. Set your
   address as odd or even (only that is stored) and an optional season (for example
   May 1 to Sep 30); outside it your own plan runs. A preview shows what each level
-  does to this week's plan.
+  does to this week's plan. Tiers export and import as files (your address setting is never exported).
+- **Conditions**: link what Home Assistant already knows to how Watershed waters, with
+  no automations or scripts. Three sections, **Mower**, **Weather** and **Sensors**,
+  plus **Add sensor** for any entity (a moisture probe, a door, a presence sensor).
+  Each rule reads as a sentence ("When Yarbo is mowing → Hold all zones") with its live
+  reading beside it, an On/Off switch and an editor with a live check against current
+  state. Actions: hold, skip today, stop now (then hold a few minutes), scale the
+  amount, or add passes, for all zones or chosen ones. For a skipped day you choose
+  what happens to the water: carry it forward, count the rain as watered (up to N
+  passes), or partly. Starter packs fill in research-based defaults (standard weather
+  rules, a soil moisture probe by soil type, a robot mower, someone in the yard), and
+  rules export and import as files with no entity names or zone numbers in them.
+  Forecasts come from your own Home Assistant weather entity, so Watershed adds no
+  cloud service. Restriction tiers always come first.
 - **Map editor**: the map with the editing tools. Pick what to edit
   (Yard areas, Obstacles, Heads, Zones) and only that step's tools and points
   appear. *Load all controller shapes* places every zone's stored outline on its

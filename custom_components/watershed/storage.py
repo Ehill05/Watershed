@@ -85,3 +85,17 @@ async def async_load_restrictions(hass: HomeAssistant, controller_id: str) -> di
 
 async def async_save_restrictions(hass: HomeAssistant, controller_id: str, program: dict[str, Any]) -> None:
     await _restrictions_store(hass, controller_id).async_save(program)
+
+
+# --- conditions (rules linking HA entities to watering; see conditions.py) --
+def _conditions_store(hass: HomeAssistant, controller_id: str) -> Store:
+    return Store(hass, STORAGE_VERSION, f"{DOMAIN}_conditions_{controller_id}")
+
+
+async def async_load_conditions(hass: HomeAssistant, controller_id: str) -> list[dict[str, Any]]:
+    data = await _conditions_store(hass, controller_id).async_load()
+    return data.get("rules", []) if isinstance(data, dict) else []
+
+
+async def async_save_conditions(hass: HomeAssistant, controller_id: str, rules: list[dict[str, Any]]) -> None:
+    await _conditions_store(hass, controller_id).async_save({"rules": rules})

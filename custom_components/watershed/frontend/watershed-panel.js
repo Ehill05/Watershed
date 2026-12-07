@@ -12,7 +12,7 @@
  */
 
 // Irrigreen spec: programmable throw 5-30 ft per head.
-const WS_VERSION = "0.22.3";
+const WS_VERSION = "0.23.0";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -276,6 +276,7 @@ class WatershedPanel extends HTMLElement {
     // Patch what changed instead of rebuilding the page: no scroll jumps, open sheets stay open.
     if (this._tab === "zones") this._zonesLive(true);
     else if (this._tab === "yard") { this._renderStatus(); if (!this._anim) { this._redraw(); this._renderZoneInfo(); } }
+    else if (this._tab === "conditions" && this._cond && Date.now() - (this._condAt || 0) > 25000) this._loadConditions(true);
   }
   _settings() { return this._map && this._map.settings ? this._map.settings : DEFAULT_SETTINGS; }
   async _loadMap() {
@@ -341,6 +342,34 @@ class WatershedPanel extends HTMLElement {
         .c-idle{color:var(--teal);background:#13241c;border-color:#1d3a2c;} .c-live{color:var(--green);background:#132a16;border-color:#1d5c43;}
         .c-tier{color:var(--amber);background:#2a2214;border-color:#5a4520;cursor:pointer;} .c-off{color:var(--sub);background:#151d25;border-color:var(--line);}
         .c-err{color:var(--pink);background:#2a1416;border-color:#5a2231;}
+        .c-hold{color:#9fd0ff;background:#122233;border-color:#24496b;cursor:pointer;} .c-skip{color:#c9b6f5;background:#1c1830;border-color:#3d3466;}
+        /* conditions */
+        .cnow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;}
+        .csec{margin-top:14px;} .sech{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:4px;}
+        .sech .ent{font-size:12px;color:var(--sub);margin-top:2px;} .sech .ent b{color:var(--ink);font-weight:600;}
+        .rule{display:grid;grid-template-columns:6px minmax(0,1fr) auto auto auto;gap:14px;align-items:center;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card2,#121b23);margin-top:8px;}
+        .rule .bar{align-self:stretch;min-height:40px;border-radius:3px;background:#2a3744;} .rule.active .bar{background:var(--k);} .rule.off{opacity:.5;}
+        .rule .nm{font-weight:700;font-size:13.5px;} .rule .sent{font-size:12.5px;color:var(--sub);margin-top:3px;line-height:1.5;} .rule .sent b{color:var(--ink);font-weight:600;}
+        .rule .live{font-size:12px;white-space:nowrap;text-align:right;min-width:110px;} .rule .live small{display:block;color:var(--faint);font-size:11px;margin-top:2px;}
+        .xseg.mini button{padding:4px 9px;font-size:11px;}
+        .cadd{width:100%;border:1px dashed #33414f;border-radius:12px;padding:14px;margin-top:8px;display:flex;align-items:center;gap:10px;color:var(--sub);font-size:13px;background:none;cursor:pointer;font-family:inherit;text-align:left;} .cadd b{color:var(--teal);}
+        .future{font-size:12px;color:var(--faint);margin-top:8px;padding-left:2px;}
+        .modal .lbl{display:block;font-size:12px;color:var(--sub);font-weight:600;margin:16px 0 6px;}
+        .modal .ent{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:9px 12px;background:var(--well,#0f161c);}
+        .modal .t{font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:#1f2c38;color:var(--sub);min-width:58px;text-align:center;}
+        .sentence{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13.5px;}
+        .sentence .in{display:inline-flex;align-items:center;gap:4px;font-variant-numeric:tabular-nums;color:var(--sub);}
+        .zchips{display:inline-flex;gap:6px;flex-wrap:wrap;} .zchips button{border:1px solid var(--line);border-radius:999px;padding:5px 11px;font-size:12px;color:var(--sub);background:none;cursor:pointer;font-family:inherit;}
+        .zchips button.on{border-color:#1f6b4f;background:#13251d;color:var(--teal);font-weight:600;}
+        .cprev{margin-top:14px;border-radius:12px;padding:12px 14px;background:#1c1830;border:1px solid #3d3466;font-size:13px;} .cprev b{color:#c9b6f5;}
+        .row2{display:grid;grid-template-columns:1fr 1fr;gap:16px;}
+        .modal .search{width:100%;box-sizing:border-box;margin-top:14px;}
+        .modal .cols{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:18px;margin-top:14px;}
+        .modal .list{border:1px solid var(--line);border-radius:12px;overflow:auto;max-height:420px;}
+        .modal .it{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 12px;border-top:1px solid var(--line);font-size:13px;cursor:pointer;}
+        .modal .it:first-child{border-top:0;} .modal .it.on{background:#13251d;box-shadow:inset 3px 0 0 var(--teal);}
+        .modal .it .id{display:block;font-size:11px;color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .modal .val{font-variant-numeric:tabular-nums;color:var(--sub);white-space:nowrap;}
+        .modal .fit{padding-left:18px;margin:8px 0 0;} .modal .fit li{margin:6px 0;font-size:13px;}
         .xbtn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--line);background:#101820;color:var(--ink);border-radius:10px;padding:9px 16px;font-size:13px;font-weight:600;white-space:nowrap;cursor:pointer;font-family:inherit;box-sizing:border-box;}
         .xbtn:disabled{opacity:.4;cursor:default;}
         .xbtn.run{border-color:#1f6b4f;color:var(--teal);background:#13251d;} .xbtn.go{border-color:#1f6b4f;color:#07140f;background:var(--teal);}
@@ -483,7 +512,7 @@ class WatershedPanel extends HTMLElement {
         .chk{display:flex;align-items:center;gap:8px;font-size:13px;margin:10px 0;}
       </style>
       <div class="wrap">
-        <header><h1>Watershed</h1><span class="sp"></span><span id="tierchip"></span>
+        <header><h1>Watershed</h1><span class="sp"></span><span id="heldchip"></span><span id="tierchip"></span>
           <span class="xchip state c-off" id="state">…</span>
           <button class="xbtn stop sm" id="stopall" disabled>■ Stop all</button></header>
         <nav id="nav"></nav>
@@ -496,6 +525,7 @@ class WatershedPanel extends HTMLElement {
     });
     this.shadowRoot.getElementById("stopall").addEventListener("click", () => this._stopAll());
     this.shadowRoot.getElementById("tierchip").addEventListener("click", () => this._goTab("restrictions"));
+    this.shadowRoot.getElementById("heldchip").addEventListener("click", () => this._goTab("conditions"));
   }
   _goTab(t) {
     if (t === this._tab) return;
@@ -507,7 +537,7 @@ class WatershedPanel extends HTMLElement {
   _renderNav() {
     const nav = this.shadowRoot.getElementById("nav"); if (!nav) return;
     // Profiles live under Map editor, the controller's own schedules under Settings.
-    const tabs = [["yard", "Yard"], ["zones", "Zones"], ["plan", "Plan"], ["restrictions", "Restrictions"], ["editor", "Map editor"], ["settings", "Settings"]];
+    const tabs = [["yard", "Yard"], ["zones", "Zones"], ["plan", "Plan"], ["restrictions", "Restrictions"], ["conditions", "Conditions"], ["editor", "Map editor"], ["settings", "Settings"]];
     if (this._tab === "schedule" || this._tab === "profiles") this._tab = this._tab === "profiles" ? "editor" : "settings";
     nav.innerHTML = tabs.map(([k, l]) => `<button data-t="${k}" class="${this._tab === k ? "on" : ""}">${l}</button>`).join("");
   }
@@ -523,6 +553,9 @@ class WatershedPanel extends HTMLElement {
     if (stop) stop.disabled = !(run && this._control().enabled);
     const r = d.restrictions || {};
     if (tc) tc.innerHTML = r.name ? `<span class="xchip c-tier" title="Restrictions">${this._esc(r.name)}${r.in_season ? "" : " · off season"}</span>` : "";
+    const hc = this.shadowRoot.getElementById("heldchip"), ce = d.conditions || {};
+    if (hc) hc.innerHTML = (ce.hold_all || []).length ? `<span class="xchip c-hold" title="Conditions">Held · ${this._esc(ce.hold_all.join(", "))}</span>`
+      : (ce.skip_all || []).length ? `<span class="xchip c-skip" style="cursor:pointer" title="Conditions">Skipping today · ${this._esc(ce.skip_all.join(", "))}</span>` : "";
   }
 
   _renderBody() {
@@ -536,6 +569,7 @@ class WatershedPanel extends HTMLElement {
     if (this._tab === "zones") { this._loadPlanData(); body.innerHTML = this._zonePage != null ? this._zoneDetail(this._zonePage) : this._zonesList(); this._wireZones(); this._zonesLive(false); }
     else if (this._tab === "plan") { this._loadPlanData(); body.innerHTML = this._planPage(); this._wirePlan(); }
     else if (this._tab === "restrictions") { body.innerHTML = this._restrictionsPage(); this._wireRestrictions(); }
+    else if (this._tab === "conditions") { body.innerHTML = this._conditionsPage(); this._wireConditions(); }
     else if (this._tab === "settings") { body.innerHTML = this._settingsPage(); this._wireSettings(); }
   }
 
@@ -644,9 +678,18 @@ class WatershedPanel extends HTMLElement {
       <div class="tiles">${d.zones.map((z) => `<div class="tile" data-zone="${z.zone}" id="tile${z.zone}"></div>`).join("")}</div>${this._ctlMsgHtml()}`;
   }
   _ctlMsgHtml() { return `<div id="ctlmsg">${this._ctlMsg ? `<div class="${this._ctlMsg.ok ? "note" : "warn"}" style="margin-top:12px">${this._esc(this._ctlMsg.text)}</div>` : ""}</div>`; }
+  _condFor(n) {
+    const c = (this._data || {}).conditions || {};
+    return { hold: [...(c.hold_all || []), ...((c.hold_zones || {})[String(n)] || [])], skip: [...(c.skip_all || []), ...((c.skip_zones || {})[String(n)] || [])] };
+  }
+  _condLine(n) {
+    const c = this._condFor(n);
+    return c.hold.length ? `<div class="meta" style="color:#9fd0ff">Held · ${this._esc(c.hold.join(", "))}</div>`
+      : c.skip.length ? `<div class="meta" style="color:#c9b6f5">Skipped today · ${this._esc(c.skip.join(", "))}</div>` : "";
+  }
   _tileState(n) {
     const rs = this._runState(n), m = this._zoneMeta(n), nx = this._nextRun(n);
-    return { rs, m, nx, key: JSON.stringify([!!rs, m.name, m.z.status, nx && nx.start, [...this._weekDays(n)], this._control().enabled, this._sheet ? 1 : 0]) };
+    return { rs, m, nx, key: JSON.stringify([!!rs, m.name, m.z.status, nx && nx.start, [...this._weekDays(n)], this._control().enabled, this._sheet ? 1 : 0, this._condFor(n)]) };
   }
   _tileInner(n, st) {
     const { rs, m, nx } = st, sh = this._pfShape(n), ctl = this._control().enabled;
@@ -660,7 +703,7 @@ class WatershedPanel extends HTMLElement {
     const last = this._lastZoneRun(n);
     return `${days}${art}<div class="tbody"><div class="zname">${n} · ${this._esc(m.name)}</div>
         <div class="meta">${last ? "Idle · last ran " + last : "Idle"}${this._seedChip(n)}<br>Typical pass ${this._mmss(this._passSecs(n))}${sh && !PF.full(sh) ? ` · ${Math.round(sh.span[1] - sh.span[0])}° arc` : ""}</div>
-        ${nx ? `<div class="meta" style="color:var(--blue)">Next ${this._whenText(nx.start)} (plan)</div>` : ""}
+        ${this._condLine(n) || (nx ? `<div class="meta" style="color:var(--blue)">Next ${this._whenText(nx.start)} (plan)</div>` : "")}
         <div class="act"><button class="xbtn run" style="flex:1" data-run="${n}" ${ctl ? "" : "disabled title=\"Turn on watering control in the integration's options\""}>▶ Run…</button></div></div>`;
   }
   _seedChip(n) {
@@ -853,7 +896,7 @@ class WatershedPanel extends HTMLElement {
     const opts = s.mode === "passes" ? [1, 2, 3].map((k) => `<button class="pc ${s.passes === k ? "on" : ""}" data-pp="${k}"><b>${k}</b><span>${this._mmss(k * ps)}${typ && typ.passes === k ? " · plan" : ""}</span></button>`).join("")
         + `<div class="pc ${s.passes > 3 ? "on" : ""}" style="cursor:default"><div class="step" style="border:0"><button data-pd="-1">−</button><span>${s.passes}</span><button data-pd="1">+</button></div><span>custom</span></div>`
       : [5, 10, 15, 20].map((k) => `<button class="pc ${s.minutes === k ? "on" : ""}" data-pm="${k}"><b>${k}</b><span>min</span></button>`).join("");
-    const c = s.check, tierOk = !c || c.allowed;
+    const c = s.check, held = this._condFor(n).hold, tierOk = (!c || c.allowed) && !held.length;
     const chk = !c ? `<span class="sub">Checking…</span>` : c.tier ? (c.allowed ? `<span class="ok">✓ Allowed by ${this._esc(c.tier)}</span>` : `<span class="bad">${this._esc(c.reason)}</span>`) : `<span class="ok">✓ No restriction in force</span>`;
     const g = (((this._week || {}).zones) || []).find((x) => x.zone === n), np = this._sheetPasses();
     const effect = typ && typ.passes ? `Counts ${np} pass${np === 1 ? "" : "es"} toward this ${(this._sched.period || "week")}'s ${typ.passes}${g ? ` (${g.delivered} done)` : ""}; the plan waters less to match.` : "Not in the plan, so the plan is unchanged.";
@@ -872,6 +915,7 @@ class WatershedPanel extends HTMLElement {
             <div class="xkv"><span>Duration</span><span class="num"><b>${this._mmss(secs)}</b>${s.mode === "passes" ? ` (${s.passes} × ${this._mmss(ps)})` : ""}</span></div>
             <div class="xkv"><span>Finishes</span><span class="num">${this._clock(fin)}</span></div>
             <div class="xkv"><span>Restrictions</span>${chk}</div>
+            ${held.length ? `<div class="xkv"><span>Conditions</span><span style="color:#9fd0ff;text-align:right">Held · ${this._esc(held.join(", "))}</span></div>` : ""}
             <div class="tl">${wins}<div class="blk" style="left:${pct(hNow)};width:max(6px,${pct(secs / 3600)})"></div><div class="now" style="left:${pct(hNow)}"></div></div>
             <div class="ax"><span style="left:0;transform:none">12a</span><span style="left:25%">6a</span><span style="left:50%">noon</span><span style="left:75%">6p</span><span style="left:100%;transform:translateX(-100%)">12a</span></div>
             <div class="xkv" style="margin-top:6px"><span>Plan effect</span><span style="text-align:right">${effect}</span></div>
@@ -942,7 +986,14 @@ class WatershedPanel extends HTMLElement {
         <div class="stack">${bars || `<div class="noh">${d.past ? "" : "nothing owed"}</div>`}</div><div class="dpill">${isT ? "today · " : ""}${d.past ? "past" : Math.round(mins) + " min"}</div></div>`;
     }).join("");
     const td = week.find((d) => d.date === this._localDate());
-    const tonight = td && td.allowed ? this._dayTimeline(td) : `<div class="sub" style="color:var(--sub);margin-top:8px">${td ? "No watering allowed today." : "No plan yet."}</div>`;
+    const ce = (this._data || {}).conditions || {}, cn = [];
+    if ((ce.hold_all || []).length) cn.push(`Holding while ${ce.hold_all.join(", ").toLowerCase()}; runs start when it clears.`);
+    if ((ce.skip_all || []).length) cn.push(`All zones skipped today (${ce.skip_all.join(", ")}).`);
+    for (const [z, rs] of Object.entries(ce.skip_zones || {})) cn.push(`${this._zoneMeta(+z).name} skipped today (${rs.join(", ")}).`);
+    for (const [z, rs] of Object.entries(ce.hold_zones || {})) cn.push(`${this._zoneMeta(+z).name} held (${rs.join(", ")}).`);
+    if (ce.scale && ce.scale !== 1) cn.push(`${ce.scale > 1 ? "+" : ""}${Math.round((ce.scale - 1) * 100)}% passes this ${s.period || "week"} (${(ce.scale_reasons || []).join(", ")}).`);
+    const cnote = cn.length ? `<div class="note" style="margin-top:10px;cursor:pointer" data-gocond>Conditions: ${this._esc(cn.join(" "))}</div>` : "";
+    const tonight = (td && td.allowed ? this._dayTimeline(td) : `<div class="sub" style="color:var(--sub);margin-top:8px">${td ? "No watering allowed today." : "No plan yet."}</div>`) + cnote;
     const zrows = this._data.zones.map((z) => { const zc = (s.zones || {})[String(z.zone)] || {};
       const pri = zc.priority || 0;
       return `<div class="zl" data-zrow="${z.zone}"><span>${z.zone} · ${this._esc(zc.name || this._zoneMeta(z.zone).name)}</span>
@@ -1001,6 +1052,7 @@ class WatershedPanel extends HTMLElement {
   }
   _wirePlan() {
     const body = this.shadowRoot.getElementById("body"); if (!body || !this._sched) return;
+    const gc = body.querySelector("[data-gocond]"); if (gc) gc.addEventListener("click", () => this._goTab("conditions"));
     const s = this._sched, dirty = () => { this._planDirty = true; this._planMsg = ""; const m = body.querySelector("#planmsg"); if (m) m.textContent = "Unsaved changes"; };
     s.zones = s.zones || {};
     const zc = (z) => (s.zones[z] = s.zones[z] || { name: this._zoneMeta(+z).name, passes: 0, pass_seconds: 300, priority: 0 });
@@ -1081,6 +1133,7 @@ class WatershedPanel extends HTMLElement {
     const sel = prog.tiers.find((t) => t.id === this._rSel);
     return `<div class="ph"><div><h2>Restrictions</h2><div class="sub">Your town's levels, set up once. Tap one when it's announced and the plan re-fits to its days and hours.</div></div>
         <div style="display:flex;gap:8px;align-items:center"><select id="rtpl"><option value="">Start from a template…</option>${tpl.map((x) => `<option value="${x.id}">${this._esc(x.label)}</option>`).join("")}</select>
+        <button class="xbtn ghost sm" id="rimp">Import…</button><button class="xbtn ghost sm" id="rexp" ${prog.tiers.length ? "" : "disabled"}>Export</button>
         <button class="xbtn run" id="radd">＋ Add tier</button></div></div>
       <div style="display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:14px">
         <div class="card"><h3>Tiers</h3><div class="sub">Only one is in force at a time. Manual runs are checked against it too.</div>
@@ -1135,6 +1188,8 @@ class WatershedPanel extends HTMLElement {
     });
     body.querySelectorAll("[data-tedit]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); this._openTierEditor(b.dataset.tedit); }));
     body.querySelector("#radd").addEventListener("click", () => this._openTierEditor(null));
+    body.querySelector("#rexp").addEventListener("click", () => this._exportTiers());
+    body.querySelector("#rimp").addEventListener("click", () => this._importTiers());
     body.querySelector("#rtpl").addEventListener("change", (e) => {
       const id = e.target.value; if (!id) return;
       if (prog.tiers.length && !confirm("Replace your current tiers with this template? You can edit them afterwards.")) { e.target.value = ""; return; }
@@ -1199,6 +1254,404 @@ class WatershedPanel extends HTMLElement {
       if (!t.id) { t.id = "t" + Date.now().toString(36); tiers.push(t); } else tiers[tiers.findIndex((x) => x.id === t.id)] = t;
       this._rSel = t.id; this._tedit = null; this._renderTierEditor();
       this._saveProgram(Object.assign({}, prog, { tiers }));
+    });
+  }
+
+  /* ---------- conditions: HA entities that hold, skip, stop or change watering (see conditions.py) ---------- */
+  async _cws(type, extra) { return this._hass.connection.sendMessagePromise(Object.assign({ type: "watershed/" + type }, extra || {})); }
+  async _loadConditions(quiet) {
+    try { this._cond = await this._cws("get_conditions"); this._condErr = null; this._condAt = Date.now(); }
+    catch (e) { this._condErr = this._wsErr(e); }
+    if (this._tab !== "conditions") return;
+    if (quiet) this._patchConditions(); else this._renderBody();
+  }
+  _condAdminErr(e) { return e && e.code === "unauthorized" ? "Only Home Assistant admins can change conditions." : this._wsErr(e); }
+  async _saveRules(rules) {
+    try { this._cond = Object.assign({}, this._cond, await this._cws("save_conditions", { rules })); }
+    catch (e) { alert(this._condAdminErr(e)); }
+    this._renderBody(); this._refresh(); this._planAt = 0;
+  }
+  _zoneList() { return ((this._data && this._data.zones) || []).map((z) => ({ n: z.zone, name: this._zoneMeta(z.zone).name })); }
+  _zonesText(zs) {
+    if (zs === "all") return "all zones";
+    return zs.map((n) => `${n} · ${this._zoneMeta(n).name}`).join(", ");
+  }
+  _metricLabel(m) { return { rain_forecast: "forecast rain", rain_chance: "rain chance", rain_fell: "rain that fell", temperature: "the temperature", forecast_high: "today's high", wind: "wind", condition: "the forecast" }[m] || m; }
+  _metricUnit(m) { return { rain_forecast: "in", rain_fell: "in", rain_chance: "%", temperature: "°F", forecast_high: "°F", wind: "mph" }[m] || ""; }
+  _entName(id) {
+    if (!id) return "no entity";
+    const st = this._hass && this._hass.states && this._hass.states[id];
+    return (st && st.attributes && st.attributes.friendly_name) || id;
+  }
+  _ruleSentence(r) {
+    const b = (s) => `<b>${this._esc(s)}</b>`, t = r.test;
+    let unit = r.kind === "weather" && r.metric ? this._metricUnit(r.metric) : "";
+    if (!unit) { const st = this._hass && this._hass.states && this._hass.states[r.entity]; unit = (st && st.attributes && st.attributes.unit_of_measurement) || ""; }
+    const v = (x) => `${x}${unit ? (unit === "%" || unit === "°F" ? "" : " ") + unit : ""}`;
+    const subj = r.kind === "weather" && r.metric ? this._metricLabel(r.metric) : b(this._entName(r.entity));
+    let test;
+    if (t.op === "is" || t.op === "is_not") test = `${t.op === "is" ? "is" : "is not"} ${t.values.map((x) => b(x)).join(" or ") || b("…")}`;
+    else if (t.op === "between") test = `is between ${b(v(t.value))} and ${b(v(t.value2))}`;
+    else test = `is ${b((t.op === ">=" ? "≥ " : "≤ ") + v(t.value))}`;
+    let when = `When ${subj} ${test}`;
+    if (r.metric === "rain_forecast" || r.metric === "rain_chance") when += ` in the next ${b(r.window_h + " h")}${r.min_chance != null && r.metric === "rain_forecast" ? ` (chance ≥ ${r.min_chance}%)` : ""}`;
+    if (r.metric === "rain_fell") when += ` in the last ${b(r.window_h + " h")}`;
+    const zt = r.zones === "all" ? "all zones" : this._zonesText(r.zones);
+    const act = { hold: `${b("Hold")} ${zt} while true`, skip_today: `${b("Skip today")} for ${zt}`, stop_now: `${b("Stop now")}, then hold ${b(r.hold_minutes + " min")} · ${zt}`,
+      scale: `${b((r.amount >= 100 ? "+" : "") + Math.round(r.amount - 100) + "%")} watering for ${zt}`, add_passes: `${b("Add " + r.amount + " pass" + (r.amount === 1 ? "" : "es"))} for ${zt}` }[r.action];
+    const cr = r.action === "skip_today" ? ` · ${{ carry: `passes ${b("carry forward")}`, watered: `rain ${b("counts as watered")}, up to ${r.credit.passes} pass${r.credit.passes === 1 ? "" : "es"}`, partly: `counts as ${b(r.credit.passes + " pass" + (r.credit.passes === 1 ? "" : "es"))}, the rest carries` }[r.credit.mode]}` : "";
+    return `${when} → ${act}${cr}`;
+  }
+  _actionColor(a) { return { hold: "var(--blue)", stop_now: "var(--pink)", skip_today: "#B98CF0", scale: "var(--amber)", add_passes: "var(--amber)" }[a] || "var(--sub)"; }
+  _nowChips(eff) {
+    if (!eff) return "";
+    const chips = [], j = (a) => a.map((x) => this._esc(x)).join(", ");
+    if (eff.hold_all.length) chips.push(`<span class="xchip c-hold">Holding all zones · ${j(eff.hold_all)}</span>`);
+    for (const [z, rs] of Object.entries(eff.hold_zones || {})) chips.push(`<span class="xchip c-hold">Holding ${this._esc(this._zoneMeta(+z).name)} · ${j(rs)}</span>`);
+    if (eff.skip_all.length) chips.push(`<span class="xchip c-skip">All zones skipped today · ${j(eff.skip_all)}</span>`);
+    for (const [z, rs] of Object.entries(eff.skip_zones || {})) chips.push(`<span class="xchip c-skip">${this._esc(this._zoneMeta(+z).name)} skipped today · ${j(rs)}</span>`);
+    if (eff.scale !== 1) chips.push(`<span class="xchip c-tier" style="cursor:default">${eff.scale > 1 ? "+" : ""}${Math.round((eff.scale - 1) * 100)}% watering · ${j(eff.scale_reasons.map((x) => x.replace(/ \([^)]*\)$/, "")))}</span>`);
+    for (const [z, n] of Object.entries(eff.add_passes || {})) chips.push(`<span class="xchip c-tier" style="cursor:default">+${n} pass${n === 1 ? "" : "es"} · ${z === "all" ? "all zones" : this._esc(this._zoneMeta(+z).name)}</span>`);
+    return chips.join("") || `<span class="xchip c-idle" style="cursor:default">Nothing is changing watering</span>`;
+  }
+  _ruleCard(r) {
+    const eff = (this._cond || {}).effect || {}, live = (eff.live || {})[r.id] || {}, rd = ((this._cond || {}).readings || {})[r.id] || {};
+    const col = this._actionColor(r.action);
+    return `<div class="rule ${live.active ? "active" : ""} ${r.enabled ? "" : "off"}" style="--k:${col}" data-rid="${r.id}"><span class="bar"></span>
+      <div style="min-width:0"><div class="nm">${this._esc(r.name)}</div><div class="sent">${this._ruleSentence(r)}</div></div>
+      <div class="live" data-live="${r.id}" style="${live.active ? "color:" + col : ""}">${this._esc(live.text || "…")}<small>${this._esc(rd.note && live.active !== undefined ? rd.note + " · " + (live.why || "") : live.why || "")}</small></div>
+      <span class="xseg mini"><button class="${r.enabled ? "" : "on"}" data-ron="0">Off</button><button class="${r.enabled ? "on" : ""}" data-ron="1">On</button></span>
+      <button class="xbtn ghost sm" data-redit="${r.id}" aria-label="Edit ${this._esc(r.name)}">✎</button></div>`;
+  }
+  _conditionsPage() {
+    if (!this._cond) { this._loadConditions(); return `<div class="ph"><div><h2>Conditions</h2><div class="sub">${this._condErr ? this._esc(this._condErr) : "Loading…"}</div></div></div>`; }
+    const rules = this._cond.rules, by = (k) => rules.filter((r) => r.kind === k);
+    const ents = (rs) => [...new Set(rs.map((r) => r.entity).filter(Boolean))].map((e) => `<b>${this._esc(this._entName(e))}</b> · ${this._esc(e)}`).join(" · ");
+    const sec = (k, title, emptyText, emptyBtn, extra) => {
+      const rs = by(k);
+      return `<div class="card csec"><div class="sech"><div><h3>${title}</h3><div class="ent">${rs.length ? "Entity: " + ents(rs) : emptyText}</div></div>${emptyBtn}</div>
+        ${rs.map((r) => this._ruleCard(r)).join("")}${extra || ""}</div>`;
+    };
+    const ctl = this._control();
+    return `<div class="ph"><div><h2>Conditions</h2><div class="sub">Link what Home Assistant already knows to how Watershed waters. No automations or scripts.</div></div>
+        <div style="display:flex;gap:8px;align-items:center"><button class="xbtn ghost sm" id="cimp">Import…</button><button class="xbtn ghost sm" id="cexp" ${rules.length ? "" : "disabled"}>Export</button>
+        <button class="xbtn run" id="cadd">＋ Add sensor</button></div></div>
+      ${ctl.enabled ? "" : `<div class="warn" style="margin-bottom:14px">Conditions are read and shown here, but they only change watering once watering control is on in the integration's options.</div>`}
+      <div class="card cnow"><b style="font-size:13px">Right now</b><span id="cnow" style="display:contents">${this._nowChips(this._cond.effect)}</span>
+        <span class="sub" style="flex:1;text-align:right">Restriction tiers always come first</span></div>
+      ${sec("mower", "Mower", "No mower linked yet.", by("mower").length ? "" : `<button class="xbtn sm" data-pack="robot_mower">Link a mower</button>`,
+        `<div class="future">Coming later: if the mower reports where it is, hold or reorder only the zones it's in.</div>`)}
+      ${sec("weather", "Weather", "Uses your Home Assistant weather entity's forecast, and a rain gauge if you have one.", `<button class="xbtn sm" data-pack="weather_standard">${by("weather").length ? "Add standard rules" : "Load standard weather rules"}</button>`)}
+      ${sec("sensor", "Sensors", "Any entity you add, linked only to Watershed actions.", `<div style="display:flex;gap:8px"><button class="xbtn sm" data-pack="moisture_probe">Moisture probe…</button><button class="xbtn sm" data-pack="yard_activity">Yard activity…</button></div>`,
+        `<button class="cadd" id="cadd2"><b>＋ Add sensor</b> Pick any entity: a moisture probe, a door, a pool pump, a presence sensor…</button>`)}`;
+  }
+  _patchConditions() {
+    const root = this.shadowRoot, c = this._cond; if (!c || this._tab !== "conditions") return;
+    const now = root.getElementById("cnow"); if (now) now.innerHTML = this._nowChips(c.effect);
+    for (const r of c.rules) {
+      const card = root.querySelector(`[data-rid="${r.id}"]`); if (!card) continue;
+      const fresh = document.createElement("div"); fresh.innerHTML = this._ruleCard(r);
+      const nc = fresh.firstElementChild, ol = card.querySelector("[data-live]"), nl = nc.querySelector("[data-live]");
+      card.className = nc.className; if (ol && nl) { ol.innerHTML = nl.innerHTML; ol.setAttribute("style", nl.getAttribute("style") || ""); }
+    }
+  }
+  _wireConditions() {
+    const body = this.shadowRoot.getElementById("body"); if (!body || !this._cond) return;
+    const rules = this._cond.rules;
+    body.querySelectorAll("[data-ron]").forEach((b) => b.addEventListener("click", () => {
+      const id = b.closest("[data-rid]").dataset.rid, on = b.dataset.ron === "1";
+      this._saveRules(rules.map((r) => r.id === id ? Object.assign({}, r, { enabled: on }) : r));
+    }));
+    body.querySelectorAll("[data-redit]").forEach((b) => b.addEventListener("click", () => this._openRuleEditor(rules.find((r) => r.id === b.dataset.redit))));
+    ["cadd", "cadd2"].forEach((id) => { const b = body.querySelector("#" + id); if (b) b.addEventListener("click", () => this._openPicker("sensor", (ent) => this._newRuleFor(ent))); });
+    body.querySelectorAll("[data-pack]").forEach((b) => b.addEventListener("click", () => this._openPack(b.dataset.pack)));
+    body.querySelector("#cexp").addEventListener("click", async () => {
+      try { this._download("watershed-conditions.json", await this._cws("export_conditions")); } catch (e) { alert(this._wsErr(e)); }
+    });
+    body.querySelector("#cimp").addEventListener("click", () => this._pickFile(async (text) => {
+      try { const info = await this._cws("import_conditions", { doc: text }); this._openImport(text, info); } catch (e) { alert(this._condAdminErr(e)); }
+    }));
+  }
+  _download(name, obj) {
+    const blob = new Blob([JSON.stringify(obj, null, 2) + "\n"], { type: "application/json" });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name;
+    this.shadowRoot.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+  _pickFile(cb) {
+    const inp = document.createElement("input"); inp.type = "file"; inp.accept = ".json,application/json"; inp.style.display = "none";
+    inp.addEventListener("change", () => { const f = inp.files && inp.files[0]; if (f) f.text().then(cb); inp.remove(); });
+    this.shadowRoot.appendChild(inp); inp.click();
+  }
+  _modal(id, html, onClose) {
+    const r = this.shadowRoot; let m = r.getElementById(id);
+    if (html == null) { if (m) m.remove(); return null; }
+    if (!m) { m = document.createElement("div"); m.id = id; m.className = "modal"; r.appendChild(m); }
+    const close = () => { m.remove(); if (onClose) onClose(); };
+    m.innerHTML = html; m.onclick = (e) => { if (e.target === m) close(); };
+    m.querySelectorAll("[data-x]").forEach((b) => b.addEventListener("click", close));
+    return m;
+  }
+
+  /* --- entity picker: any entity, with the tests that fit it --- */
+  async _openPicker(kind, onPick, onCancel) {
+    this._pk = { kind, onPick, onCancel, q: "", list: null, sel: null };
+    this._renderPicker(); this._pkSearch();
+  }
+  async _pkSearch() {
+    const p = this._pk; if (!p) return;
+    try { const r = await this._cws("find_entities", { kind: p.kind, query: p.q }); if (this._pk === p) { p.list = r.entities; if (!p.sel || !p.list.some((e) => e.entity_id === p.sel.entity_id)) p.sel = p.list[0] || null; } }
+    catch (e) { p.list = []; p.err = this._wsErr(e); }
+    if (this._pk === p) this._renderPicker(true);
+  }
+  _fitTests(e) {
+    if (!e) return [];
+    if (e.numeric) return ["is at least …", "is at most …", "is between … and …"];
+    return ["is " + (e.states ? e.states.slice(0, 3).join(" / ") : "a state") + " …", "is not …"];
+  }
+  _renderPicker(keepSearch) {
+    const p = this._pk; if (!p) { this._modal("cpick", null); return; }
+    const tag = (e) => e.numeric ? "number" : e.states && e.states.length === 2 && e.states.includes("on") ? "on / off" : "states";
+    const items = p.list == null ? `<div class="sub" style="padding:12px">Searching…</div>` : p.list.length ? p.list.map((e) => `<div class="it ${p.sel && p.sel.entity_id === e.entity_id ? "on" : ""}" data-pe="${this._esc(e.entity_id)}"><span class="t">${tag(e)}</span>
+        <div style="min-width:0"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${this._esc(e.name)}</div><span class="id">${this._esc(e.entity_id)}</span></div><span class="val">${this._esc(e.state)}${e.unit ? " " + this._esc(e.unit) : ""}</span></div>`).join("")
+      : `<div class="sub" style="padding:12px">${p.err ? this._esc(p.err) : "No matching entities."}</div>`;
+    const s = p.sel;
+    const side = s ? `<div style="font-weight:700">${this._esc(s.name)}</div><div class="sub" style="margin-top:2px">${tag(s) === "number" ? "Number" : "State"}${s.unit ? " · unit " + this._esc(s.unit) : ""} · now ${this._esc(s.state)}</div>
+        <div class="lbl">Tests that fit</div><ul class="fit">${this._fitTests(s).map((t) => `<li>${this._esc(t)}</li>`).join("")}</ul>
+        <button class="xbtn go" data-use style="margin-top:14px;width:100%">Use this entity</button>` : `<div class="sub">Pick an entity on the left.</div>`;
+    const title = { sensor: "Add sensor", mower: "Pick the mower", weather: "Pick a weather entity" }[p.kind];
+    const m = this._modal("cpick", `<div class="sheet" style="width:min(820px,100%)" role="dialog" aria-label="${title}">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start"><div><div style="font-size:18px;font-weight:700">${title}</div><div class="sub" style="margin-top:2px">Pick any Home Assistant entity. Watershed offers only the tests that fit it.</div></div><button class="xbtn ghost sm" data-x>✕</button></div>
+      <input id="pkq" class="search" placeholder="Search by name or entity id" value="${this._esc(p.q)}" autocomplete="off">
+      <div class="cols"><div class="list">${items}</div><div>${side}</div></div></div>`, () => { this._pk = null; if (p.onCancel) p.onCancel(); });
+    const q = m.querySelector("#pkq");
+    if (keepSearch && this._pkFocus) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+    q.addEventListener("input", () => { p.q = q.value; this._pkFocus = true; clearTimeout(this._pkT); this._pkT = setTimeout(() => this._pkSearch(), 250); });
+    m.querySelectorAll("[data-pe]").forEach((el) => el.addEventListener("click", () => { p.sel = p.list.find((e) => e.entity_id === el.dataset.pe); this._pkFocus = false; this._renderPicker(); }));
+    const use = m.querySelector("[data-use]"); if (use) use.addEventListener("click", () => { const sel = p.sel; this._pk = null; this._modal("cpick", null); p.onPick(sel); });
+  }
+  _newRuleFor(e) {
+    const num = e.numeric, v = parseFloat(e.state);
+    const kind = e.domain === "lawn_mower" ? "mower" : "sensor";
+    const test = num ? { op: ">=", value: isNaN(v) ? 0 : v } : { op: "is", values: [e.domain === "lawn_mower" ? "mowing" : e.states && e.states.includes("on") ? "on" : e.state] };
+    this._openRuleEditor({ id: "", name: e.name, kind, entity: e.entity_id, attribute: null, metric: null, window_h: 24, min_chance: null, test,
+      action: kind === "mower" ? "hold" : num ? "skip_today" : "hold", amount: 1, hold_minutes: 10, zones: "all", credit: { mode: "carry", passes: 1 }, if_unavailable: "ignore", enabled: true }, e);
+  }
+
+  /* --- rule editor: one sentence, with a live check against current state --- */
+  async _openRuleEditor(rule, info) {
+    this._ced = { r: JSON.parse(JSON.stringify(rule)), isNew: !rule.id, info: info || null, check: null };
+    this._renderRuleEditor();
+    if (!info && rule.entity) { try { const r = await this._cws("find_entities", { entity: rule.entity }); if (this._ced) { this._ced.info = r.entities[0] || null; this._renderRuleEditor(); } } catch (e) { /* entity gone */ } }
+    this._checkRule();
+  }
+  async _checkRule() {
+    const c = this._ced; if (!c) return;
+    clearTimeout(this._cedT);
+    this._cedT = setTimeout(async () => {
+      try { const r = await this._cws("check_rule", { rule: Object.assign({}, c.r, { id: c.r.id || "draft" }) }); if (this._ced === c) { c.check = r; const p = this.shadowRoot.getElementById("cprev"); if (p) p.innerHTML = this._cedPreview(); } }
+      catch (e) { /* preview only */ }
+    }, 300);
+  }
+  _cedPreview() {
+    const c = this._ced, ch = c && c.check; if (!ch) return `Checking against what Home Assistant reports right now…`;
+    const rd = ch.reading, lv = ch.live || {};
+    if (!rd.available) return `Right now: <b>unavailable</b> → ${c.r.if_unavailable === "hold" ? "this rule would <b>hold watering</b>" : "this rule is ignored until it reports again"}.`;
+    return `Right now: <b>${this._esc(lv.text)}</b>${rd.note ? ` (${this._esc(rd.note)})` : ""} → ${lv.active ? `this rule would be <b>${this._esc(lv.why)}</b>` : "this rule isn't active"}.`;
+  }
+  _renderRuleEditor() {
+    const c = this._ced; if (!c) { this._modal("cedit", null); return; }
+    const r = c.r, t = r.test, info = c.info, weather = r.kind === "weather";
+    const seg = (key, opts, cur) => `<div class="xseg" style="flex-wrap:wrap">${opts.map(([v, l]) => `<button class="${String(cur) === String(v) ? "on" : ""}" data-${key}="${v}">${l}</button>`).join("")}</div>`;
+    const numeric = weather ? r.metric !== "condition" : !!(info ? info.numeric : t.op !== "is" && t.op !== "is_not");
+    const unit = weather ? this._metricUnit(r.metric) : (info && info.unit) || "";
+    let when;
+    if (numeric) {
+      when = `<span>${weather ? this._metricLabel(r.metric) : this._esc(this._entName(r.entity))} is</span>
+        <select id="ce_op">${[[">=", "at least"], ["<=", "at most"], ["between", "between"]].map(([v, l]) => `<option value="${v}" ${t.op === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <span class="in"><input type="number" step="any" id="ce_v" value="${t.value ?? 0}" style="width:70px"> ${this._esc(unit)}</span>
+        ${t.op === "between" ? `<span>and</span><span class="in"><input type="number" step="any" id="ce_v2" value="${t.value2 ?? t.value ?? 0}" style="width:70px"> ${this._esc(unit)}</span>` : ""}
+        ${r.metric === "rain_forecast" || r.metric === "rain_chance" ? `<span>within the next</span><span class="in"><input type="number" id="ce_win" min="1" max="168" value="${r.window_h}" style="width:56px"> h</span>` : ""}
+        ${r.metric === "rain_fell" ? `<span>in the last</span><span class="in"><input type="number" id="ce_win" min="1" max="168" value="${r.window_h}" style="width:56px"> h</span>` : ""}
+        ${r.metric === "rain_forecast" ? `<span>and the chance is at least</span><span class="in"><input type="number" id="ce_ch" min="0" max="100" value="${r.min_chance ?? 0}" style="width:56px"> %</span>` : ""}`;
+    } else {
+      const states = weather ? ["rainy", "pouring", "lightning-rainy", "snowy", "hail", "windy"] : (info && info.states) || [];
+      const vals = new Set(t.values || []);
+      when = `<span>${weather ? "the forecast" : this._esc(this._entName(r.entity))}</span>
+        <select id="ce_op">${[["is", "is"], ["is_not", "is not"]].map(([v, l]) => `<option value="${v}" ${t.op === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+        ${states.length ? `<span class="zchips">${[...new Set([...states, ...vals])].map((s) => `<button class="${vals.has(s) ? "on" : ""}" data-cst="${this._esc(s)}">${this._esc(s)}</button>`).join("")}</span>`
+          : `<span class="in"><input id="ce_vals" value="${this._esc((t.values || []).join(", "))}" placeholder="state, another state" style="width:200px"></span>`}`;
+    }
+    const zones = this._zoneList(), zon = r.zones === "all" ? null : new Set(r.zones);
+    const zchips = `<span class="zchips"><button class="${r.zones === "all" ? "on" : ""}" data-czall>All zones</button>${zones.map((z) => `<button class="${zon && zon.has(z.n) ? "on" : ""}" data-cz="${z.n}">${z.n} · ${this._esc(z.name)}</button>`).join("")}</span>`;
+    const ent = `<div class="ent"><span class="t">${this._esc(r.kind)}</span><div style="flex:1;min-width:0"><b>${this._esc(this._entName(r.entity))}</b> <span class="sub">${this._esc(r.entity || "none picked")}</span></div><button class="xbtn ghost sm" data-cent>Change ▾</button></div>`;
+    const m = this._modal("cedit", `<div class="sheet" style="width:min(720px,100%)" role="dialog" aria-label="Edit rule">
+      <div style="display:flex;justify-content:space-between;align-items:center"><div style="font-size:18px;font-weight:700">${c.isNew ? "New rule" : "Edit rule"}</div><button class="xbtn ghost sm" data-x>✕</button></div>
+      <div class="lbl">Name</div><input id="ce_name" value="${this._esc(r.name)}" maxlength="60" style="width:100%;box-sizing:border-box">
+      <div class="lbl">Entity</div>${ent}
+      <div class="lbl">When</div>
+      ${weather ? `<div style="margin-bottom:10px">${seg("cmet", [["rain_forecast", "Forecast rain"], ["rain_chance", "Rain chance"], ["rain_fell", "Rain fell"], ["temperature", "Temperature"], ["forecast_high", "Today's high"], ["wind", "Wind"], ["condition", "Condition"]], r.metric)}</div>` : ""}
+      <div class="sentence">${when}</div>
+      <div class="cprev" id="cprev">${this._cedPreview()}</div>
+      <div class="lbl">Then</div>
+      ${seg("cact", [["hold", "Hold"], ["skip_today", "Skip today"], ["stop_now", "Stop now"], ["scale", "Scale amount"], ["add_passes", "Add passes"]], r.action)}
+      ${r.action === "scale" ? `<div class="sentence" style="margin-top:8px"><span>Water</span><span class="in"><input type="number" id="ce_amt" min="0" max="300" step="5" value="${r.amount}" style="width:64px"> %</span><span class="sub">of the plan's passes while true (70 = 30% less, 130 = 30% more)</span></div>` : ""}
+      ${r.action === "add_passes" ? `<div class="sentence" style="margin-top:8px"><span>Add</span><span class="in"><input type="number" id="ce_amt" min="1" max="10" value="${r.amount}" style="width:56px"></span><span>pass(es) this period while true</span></div>` : ""}
+      ${r.action === "stop_now" ? `<div class="sentence" style="margin-top:8px"><span>Stop whatever is running, then hold for</span><span class="in"><input type="number" id="ce_hold" min="0" max="240" value="${r.hold_minutes}" style="width:56px"> min</span></div>` : ""}
+      <div class="lbl">Zones</div>${zchips}
+      ${r.action === "skip_today" ? `<div class="lbl">Skipped watering</div>${seg("ccr", [["carry", "Carry forward"], ["watered", "Counts as watered"], ["partly", "Partly"]], r.credit.mode)}
+        ${r.credit.mode === "carry" ? `<div class="sub" style="margin-top:6px">The skipped passes stay owed and the plan fits them into later allowed days.</div>`
+          : `<div class="sentence" style="margin-top:8px"><span>${r.credit.mode === "watered" ? "Counts as up to" : "Counts as"}</span><span class="in"><input type="number" id="ce_crp" min="0" max="20" value="${r.credit.passes}" style="width:56px"></span><span>pass(es); anything more owed carries forward.</span></div>
+          <div class="sub" style="margin-top:4px">After the spring catch-cup test, Watershed can work this out from the rain depth.</div>`}` : ""}
+      <div class="row2"><div><div class="lbl">If the entity is unavailable</div>${seg("cun", [["ignore", "Ignore the rule"], ["hold", "Hold watering"]], r.if_unavailable)}</div>
+        <div><div class="lbl">Rule</div>${seg("cen", [["0", "Off"], ["1", "On"]], r.enabled ? "1" : "0")}</div></div>
+      <div style="display:flex;justify-content:space-between;margin-top:18px">${c.isNew ? "<span></span>" : `<button class="xbtn stop" data-cdel>Delete rule</button>`}
+        <div style="display:flex;gap:10px"><button class="xbtn" data-x>Cancel</button><button class="xbtn go" data-csave>Save rule</button></div></div></div>`, () => { this._ced = null; });
+    const num = (id) => { const x = m.querySelector("#" + id); return x ? parseFloat(x.value) : null; };
+    const keep = () => {
+      r.name = m.querySelector("#ce_name").value || r.name;
+      const op = m.querySelector("#ce_op"); if (op) t.op = op.value;
+      if (t.op === "is" || t.op === "is_not") { const vs = m.querySelector("#ce_vals"); if (vs) t.values = vs.value.split(",").map((s) => s.trim()).filter(Boolean); t.values = t.values || []; }
+      else { const v = num("ce_v"); if (v != null && !isNaN(v)) t.value = v; const v2 = num("ce_v2"); if (v2 != null && !isNaN(v2)) t.value2 = v2; }
+      const w = num("ce_win"); if (w) r.window_h = Math.round(w);
+      const ch = m.querySelector("#ce_ch"); if (ch) r.min_chance = ch.value === "" ? null : parseFloat(ch.value);
+      const a = num("ce_amt"); if (a != null && !isNaN(a)) r.amount = a;
+      const h = num("ce_hold"); if (h != null && !isNaN(h)) r.hold_minutes = Math.round(h);
+      const cp = num("ce_crp"); if (cp != null && !isNaN(cp)) r.credit.passes = Math.round(cp);
+    };
+    const re = () => { keep(); this._renderRuleEditor(); this._checkRule(); };
+    m.querySelectorAll("input,select").forEach((x) => x.addEventListener("change", () => { keep(); if (x.id === "ce_op") this._fixOp(); if (x.tagName === "SELECT") re(); else this._checkRule(); }));
+    m.querySelectorAll("[data-cmet]").forEach((b) => b.addEventListener("click", () => {
+      keep(); if (r.metric === b.dataset.cmet) return; r.metric = b.dataset.cmet;
+      const D = { rain_forecast: [">=", 0.25], rain_chance: [">=", 70], rain_fell: [">=", 0.25], temperature: ["<=", 35], forecast_high: [">=", 86], wind: [">=", 15] }[r.metric];
+      r.test = D ? { op: D[0], value: D[1] } : { op: "is", values: ["rainy", "pouring"] };
+      if (r.metric === "rain_fell" || r.metric === "rain_forecast") r.window_h = r.window_h || 24;
+      this._renderRuleEditor(); this._checkRule(); }));
+    m.querySelectorAll("[data-cact]").forEach((b) => b.addEventListener("click", () => { keep(); r.action = b.dataset.cact; if (r.action === "scale" && (r.amount < 10 || r.amount > 300)) r.amount = 130; if (r.action === "add_passes" && (r.amount < 1 || r.amount > 10)) r.amount = 1; this._renderRuleEditor(); this._checkRule(); }));
+    m.querySelectorAll("[data-ccr]").forEach((b) => b.addEventListener("click", () => { keep(); r.credit.mode = b.dataset.ccr; re(); }));
+    m.querySelectorAll("[data-cun]").forEach((b) => b.addEventListener("click", () => { keep(); r.if_unavailable = b.dataset.cun; re(); }));
+    m.querySelectorAll("[data-cen]").forEach((b) => b.addEventListener("click", () => { keep(); r.enabled = b.dataset.cen === "1"; re(); }));
+    m.querySelectorAll("[data-cst]").forEach((b) => b.addEventListener("click", () => { keep(); const v = new Set(t.values || []); v.has(b.dataset.cst) ? v.delete(b.dataset.cst) : v.add(b.dataset.cst); t.values = [...v]; re(); }));
+    m.querySelector("[data-czall]").addEventListener("click", () => { keep(); r.zones = "all"; re(); });
+    m.querySelectorAll("[data-cz]").forEach((b) => b.addEventListener("click", () => { keep(); const n = +b.dataset.cz, s = new Set(r.zones === "all" ? [] : r.zones); s.has(n) ? s.delete(n) : s.add(n); r.zones = s.size ? [...s].sort((a, b) => a - b) : "all"; re(); }));
+    m.querySelector("[data-cent]").addEventListener("click", () => {
+      keep(); const saved = this._ced; this._modal("cedit", null);
+      const back = () => { this._ced = saved; this._renderRuleEditor(); this._checkRule(); };
+      this._openPicker(r.kind === "weather" ? "weather" : r.kind, (e) => { r.entity = e.entity_id; saved.info = e; if (r.kind !== "weather") r.test = this._newTestFor(e, r.test); back(); }, back);
+    });
+    const del = m.querySelector("[data-cdel]"); if (del) del.addEventListener("click", () => {
+      if (!confirm(`Delete ${r.name}?`)) return;
+      this._ced = null; this._modal("cedit", null); this._saveRules(this._cond.rules.filter((x) => x.id !== r.id));
+    });
+    m.querySelector("[data-csave]").addEventListener("click", () => {
+      keep();
+      if (!r.entity) { alert("Pick an entity for this rule."); return; }
+      if ((t.op === "is" || t.op === "is_not") && !(t.values || []).length) { alert("Pick at least one state."); return; }
+      const rules = this._cond.rules.slice();
+      if (c.isNew) { r.id = "c" + Date.now().toString(36); rules.push(r); } else rules[rules.findIndex((x) => x.id === r.id)] = r;
+      this._ced = null; this._modal("cedit", null); this._saveRules(rules);
+    });
+  }
+  _fixOp() {
+    const c = this._ced, r = c.r, t = r.test;
+    const numeric = r.kind === "weather" ? r.metric !== "condition" : !!(c.info ? c.info.numeric : !(t.op === "is" || t.op === "is_not"));
+    if (numeric && (t.op === "is" || t.op === "is_not")) r.test = { op: ">=", value: 0 };
+    if (!numeric && !(t.op === "is" || t.op === "is_not")) r.test = { op: "is", values: [] };
+  }
+  _newTestFor(e, old) {
+    if (e.numeric) return old.op === "is" || old.op === "is_not" ? { op: ">=", value: parseFloat(e.state) || 0 } : old;
+    return old.op === "is" || old.op === "is_not" ? { op: old.op, values: [] } : { op: "is", values: [] };
+  }
+
+  /* --- starter packs: research-based defaults; map your entities, then edit --- */
+  async _openPack(id) {
+    const pack = ((this._cond || {}).packs || []).find((p) => p.id === id); if (!pack) return;
+    this._pkl = { pack, map: {}, opt: { soil: "loam", zone: "" }, lists: {}, err: null };
+    this._renderPack();
+    const kindFor = (role) => role === "weather" ? "weather" : role === "mower" ? "mower" : "sensor";
+    for (const role of Object.keys(pack.roles)) {
+      try { const r = await this._cws("find_entities", { kind: kindFor(role) }); if (this._pkl) this._pkl.lists[role] = role === "weather" ? r.entities.filter((e) => e.domain === "weather") : r.entities; }
+      catch (e) { if (this._pkl) this._pkl.lists[role] = []; }
+      if (this._pkl) {
+        const l = this._pkl.lists[role] || [], guess = { weather: (e) => e.domain === "weather", mower: (e) => e.domain === "lawn_mower",
+          rain_gauge: (e) => /rain/i.test(e.entity_id + e.name) && /24|today|daily/i.test(e.entity_id + e.name), rain_week: (e) => /rain/i.test(e.entity_id + e.name) && /7|week/i.test(e.entity_id + e.name),
+          moisture: (e) => e.device_class === "moisture" || /moist/i.test(e.entity_id), presence: (e) => ["motion", "occupancy", "presence"].includes(e.device_class) }[role];
+        const g = guess && l.find(guess); if (g && !(role in this._pkl.map)) this._pkl.map[role] = g.entity_id;
+      }
+    }
+    this._renderPack();
+  }
+  _renderPack() {
+    const p = this._pkl; if (!p) { this._modal("cpack", null); return; }
+    const soils = (this._cond || {}).soils || {}, SOILN = { loamy_sand: "Loamy sand", sandy_loam: "Sandy loam", loam: "Loam", silt_loam: "Silt loam", clay_loam: "Clay loam" };
+    const roleRow = ([role, label]) => { const l = p.lists[role];
+      return `<div class="field"><span class="lbl">${this._esc(label)}</span>${l == null ? `<span class="sub">Looking…</span>` : `<select data-prole="${role}"><option value="">${/optional/.test(label) ? "None (skip those rules)" : "Pick one…"}</option>${l.map((e) => `<option value="${this._esc(e.entity_id)}" ${p.map[role] === e.entity_id ? "selected" : ""}>${this._esc(e.name)} · ${this._esc(e.entity_id)}${e.unit ? " (" + this._esc(e.state) + " " + this._esc(e.unit) + ")" : ""}</option>`).join("")}</select>`}</div>`; };
+    const desc = { weather_standard: "Seven rules from irrigation guidance: skip after ≥ 0.25 in of rain or ≥ 1 in in a week, skip when ≥ 0.25 in is forecast at ≥ 70% chance, hold at ≤ 35 °F or ≥ 15 mph wind, 30% less on days under 77 °F and 30% more over 86 °F.",
+      moisture_probe: "Skip the probe's zone when the soil is at field capacity for your soil type; add a pass when it's down to 60% of that. Calibrate the wet line about a day after a deep soak.",
+      robot_mower: "Hold all watering while the mower is mowing or heading back to its dock.",
+      yard_activity: "Stop the running zone when someone's in the yard, then hold 10 minutes. Starts switched off; turn it on when you're happy with the sensor." }[p.pack.id] || "";
+    const opts = p.pack.options || {};
+    const m = this._modal("cpack", `<div class="sheet" style="width:min(640px,100%)" role="dialog" aria-label="${this._esc(p.pack.label)}">
+      <div style="display:flex;justify-content:space-between;align-items:center"><div style="font-size:18px;font-weight:700">${this._esc(p.pack.label)}</div><button class="xbtn ghost sm" data-x>✕</button></div>
+      <div class="sub" style="margin-top:4px;line-height:1.5">${this._esc(desc)}</div>
+      ${Object.entries(p.pack.roles).map(roleRow).join("")}
+      ${opts.zone ? `<div class="field"><span class="lbl">${this._esc(opts.zone)}</span><select data-popt="zone"><option value="">All zones</option>${this._zoneList().map((z) => `<option value="${z.n}" ${String(p.opt.zone) === String(z.n) ? "selected" : ""}>${z.n} · ${this._esc(z.name)}</option>`).join("")}</select></div>` : ""}
+      ${opts.soil ? `<div class="field"><span class="lbl">${this._esc(opts.soil)} (sets the wet line: field capacity)</span><select data-popt="soil">${Object.entries(soils).map(([k, fc]) => `<option value="${k}" ${p.opt.soil === k ? "selected" : ""}>${SOILN[k] || k} · ${fc}%</option>`).join("")}</select></div>` : ""}
+      ${p.err ? `<div class="warn" style="margin-top:12px">${this._esc(p.err)}</div>` : ""}
+      <div class="sub" style="margin-top:12px">The rules are added to your list; edit or switch off any of them afterwards.</div>
+      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px"><button class="xbtn" data-x>Cancel</button><button class="xbtn go" data-pgo>Add rules</button></div></div>`, () => { this._pkl = null; });
+    m.querySelectorAll("[data-prole]").forEach((s) => s.addEventListener("change", () => { p.map[s.dataset.prole] = s.value; }));
+    m.querySelectorAll("[data-popt]").forEach((s) => s.addEventListener("change", () => { p.opt[s.dataset.popt] = s.value; }));
+    m.querySelector("[data-pgo]").addEventListener("click", async () => {
+      try { const r = await this._cws("load_pack", { pack: p.pack.id, mapping: p.map, options: p.opt }); this._cond = Object.assign({}, this._cond, r); this._pkl = null; this._modal("cpack", null); this._renderBody(); this._refresh(); this._planAt = 0; }
+      catch (e) { p.err = this._condAdminErr(e); this._renderPack(); }
+    });
+  }
+
+  /* --- import: map the shared file's roles onto your entities and zones --- */
+  async _openImport(text, info) {
+    const roles = info.roles || { entities: [], zones: [] };
+    this._imp = { text, info, map: {}, replace: false, lists: {}, err: null };
+    this._renderImport();
+    for (const role of roles.entities) {
+      const base = role.split(":")[0], kind = base === "weather" ? "weather" : base === "mower" ? "mower" : "sensor";
+      try { const r = await this._cws("find_entities", { kind }); if (this._imp) this._imp.lists[role] = r.entities; } catch (e) { if (this._imp) this._imp.lists[role] = []; }
+    }
+    this._renderImport();
+  }
+  _renderImport() {
+    const p = this._imp; if (!p) { this._modal("cimp", null); return; }
+    const roles = p.info.roles || { entities: [], zones: [] }, names = (p.info.rules || []).map((r) => r.name).filter(Boolean);
+    const label = (role) => { const [b, n] = role.split(":"); return ({ weather: "Weather entity", rain_gauge: "Rain gauge", mower: "Mower", sensor: "Sensor" }[b] || b) + (n ? " " + n : ""); };
+    const m = this._modal("cimp", `<div class="sheet" style="width:min(640px,100%)" role="dialog" aria-label="Import conditions">
+      <div style="display:flex;justify-content:space-between;align-items:center"><div style="font-size:18px;font-weight:700">Import conditions</div><button class="xbtn ghost sm" data-x>✕</button></div>
+      <div class="sub" style="margin-top:4px">${names.length} rule${names.length === 1 ? "" : "s"}: ${this._esc(names.slice(0, 8).join(", "))}${names.length > 8 ? "…" : ""}. Shared files carry no entity names or zone numbers, so pick yours.</div>
+      ${roles.entities.map((role) => { const l = p.lists[role]; return `<div class="field"><span class="lbl">${this._esc(label(role))}</span>${l == null ? `<span class="sub">Looking…</span>` : `<select data-irole="${this._esc(role)}"><option value="">None (skip its rules)</option>${l.map((e) => `<option value="${this._esc(e.entity_id)}" ${p.map[role] === e.entity_id ? "selected" : ""}>${this._esc(e.name)} · ${this._esc(e.entity_id)}</option>`).join("")}</select>`}</div>`; }).join("")}
+      ${roles.zones.map((role) => `<div class="field"><span class="lbl">Zone ${this._esc(role.split(":")[1] || "")} in the file is your…</span><select data-irole="${this._esc(role)}"><option value="">None (drop it)</option>${this._zoneList().map((z) => `<option value="${z.n}" ${String(p.map[role]) === String(z.n) ? "selected" : ""}>${z.n} · ${this._esc(z.name)}</option>`).join("")}</select></div>`).join("")}
+      <label class="chk" style="margin-top:12px"><input type="checkbox" id="ireplace" ${p.replace ? "checked" : ""}> Replace my current rules (otherwise they're added)</label>
+      ${p.err ? `<div class="warn" style="margin-top:12px">${this._esc(p.err)}</div>` : ""}
+      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px"><button class="xbtn" data-x>Cancel</button><button class="xbtn go" data-igo>Import</button></div></div>`, () => { this._imp = null; });
+    m.querySelectorAll("[data-irole]").forEach((s) => s.addEventListener("change", () => { p.map[s.dataset.irole] = /^zone:/.test(s.dataset.irole) ? (s.value ? +s.value : "") : s.value; }));
+    m.querySelector("#ireplace").addEventListener("change", (e) => { p.replace = e.target.checked; });
+    m.querySelector("[data-igo]").addEventListener("click", async () => {
+      if (p.replace && this._cond.rules.length && !confirm("Replace all your current condition rules?")) return;
+      try { const r = await this._cws("import_conditions", { doc: p.text, mapping: p.map, replace: p.replace }); this._cond = Object.assign({}, this._cond, r); this._imp = null; this._modal("cimp", null); this._renderBody(); this._refresh(); }
+      catch (e) { p.err = this._condAdminErr(e); this._renderImport(); }
+    });
+  }
+
+  /* --- restriction tiers: export / import (client-side; your address parity is never exported) --- */
+  _exportTiers() {
+    const prog = (this._restr || {}).program; if (!prog) return;
+    const out = { watershed: "restrictions", schema: 1, season: prog.season || null, tiers: prog.tiers.map((t) => Object.assign({}, t)) };
+    this._download("watershed-restrictions.json", out);
+  }
+  _importTiers() {
+    this._pickFile((text) => {
+      let doc; try { doc = JSON.parse(text); } catch (e) { alert("That file isn't valid JSON."); return; }
+      if (!doc || doc.watershed !== "restrictions" || !Array.isArray(doc.tiers)) { alert("That isn't a Watershed restrictions file."); return; }
+      const prog = this._restr.program;
+      if (prog.tiers.length && !confirm(`Replace your ${prog.tiers.length} tier${prog.tiers.length === 1 ? "" : "s"} with the ${doc.tiers.length} in this file? Your address setting is kept.`)) return;
+      this._saveProgram(Object.assign({}, prog, { tiers: doc.tiers, season: doc.season || null, active: null }));
     });
   }
 
