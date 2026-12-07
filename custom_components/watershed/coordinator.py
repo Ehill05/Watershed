@@ -42,7 +42,7 @@ class WatershedCoordinator(DataUpdateCoordinator[WatershedData]):
         super().__init__(
             hass,
             _LOGGER,
-            name=f"{DOMAIN} ({self.host})",
+            name=DOMAIN,  # no IP in log lines
             update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
         )
 
@@ -54,7 +54,7 @@ class WatershedCoordinator(DataUpdateCoordinator[WatershedData]):
             # sits there. Try to find the controller by id and adopt its new IP.
             new_host = await self._async_rediscover()
             if new_host and new_host != self.host:
-                _LOGGER.info("Controller %s moved to %s; adopting", self.entry.unique_id, new_host)
+                _LOGGER.info("Controller moved to %s; adopting", new_host)
                 self._adopt_host(new_host)
                 try:
                     return await self.api.async_get_data()

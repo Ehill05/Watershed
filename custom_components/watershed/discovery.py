@@ -72,6 +72,6 @@ async def async_discover_host(session: aiohttp.ClientSession, reference_host: st
     results = await asyncio.gather(*(probe(n) for n in range(1, 255)))
     for ip in results:
         if ip:
-            _LOGGER.debug("discovered controller %s at %s", want, ip)
+            _LOGGER.debug("discovered the controller at %s", ip)
             return ip
     return None

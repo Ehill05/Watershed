@@ -80,7 +80,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: WatershedConfigEntry) ->
         cfg_holder["cfg"] = cfg
         if cfg_holder["cfg"]:
             # Naive local time: the plan/windows layer works in local wall-clock.
-            hass.async_create_task(runner.async_run_once(dt_util.now().replace(tzinfo=None)))
+            # Background task: Home Assistant doesn't wait on it at startup or shutdown.
+            entry.async_create_background_task(
+                hass, runner.async_run_once(dt_util.now().replace(tzinfo=None)), "watershed_runner_tick")
 
     entry.async_on_unload(async_track_time_interval(hass, _runner_tick, RUNNER_INTERVAL))
 

@@ -148,6 +148,16 @@ def flow_restrictor_body(has_restrictor: bool) -> dict:
     return {"v": 1, "hasFlowRestrictor": bool(has_restrictor), "cal": None}
 
 
+def redact(body):
+    """A copy of a command body that is safe to log: the head's device id (inside
+    any "desc") is replaced, so it never reaches Home Assistant's logs."""
+    if isinstance(body, dict):
+        return {k: ("<hidden>" if k == "id" and "t" in body and "term" in body else redact(v)) for k, v in body.items()}
+    if isinstance(body, list):
+        return [redact(v) for v in body]
+    return body
+
+
 def _path_allowed(path: str) -> bool:
     if path in (PATH_RUN_NOW, PATH_PROGRAMMING, PATH_EXIT, PATH_JOB_STATUS):
         return True
@@ -223,10 +233,10 @@ class WatershedControl:
             # Defensive: never send to a path outside the watering allowlist.
             raise WatershedControlError(f"refusing to POST to non-allowlisted path {path}")
         if not self._enabled:
-            self._log.debug("control disabled; not sending POST %s %s", path, body)
+            self._log.debug("control disabled; not sending POST %s %s", path, redact(body))
             return CommandResult(path=path, sent=False, ok=False, detail="control disabled")
         if self._dry_run:
-            self._log.info("[dry-run] POST %s %s", path, body)
+            self._log.info("[dry-run] POST %s %s", path, redact(body))
             return CommandResult(path=path, sent=False, ok=True, detail="dry-run")
         url = f"http://{self._host}{path}"
         try:

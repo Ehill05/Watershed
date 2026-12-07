@@ -25,7 +25,7 @@ Turn them on one of two ways:
 
 What the lines look like:
 
-- Dry run: `[dry-run] POST /job/schedule/start {'v': 1, 'op': 'run_desc', ...}`
+- Dry run: `[dry-run] POST /job/schedule/start {'v': 1, 'op': 'run_desc', ...}` (the head's device id shows as `<hidden>`)
 - Live: `POST /job/schedule/start -> 200` (any 2xx is accepted; 4xx means refused)
 - Runner problems show as warnings, e.g. `runner: no descriptor for zone N: ...` if
   a head can't be read

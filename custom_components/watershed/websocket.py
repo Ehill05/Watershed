@@ -215,7 +215,11 @@ async def _ws_run_zone(hass: HomeAssistant, connection, msg) -> None:
     if runner is None or not runner.claim():
         connection.send_error(msg["id"], "busy", "Something is already watering. Stop it first.")
         return
-    hass.async_create_task(runner.async_run_manual(msg["zone"], seconds, msg["passes"], _now(), claimed=True))
+    # Background task: a run can last many minutes, and Home Assistant shouldn't wait
+    # on it to finish starting up or shutting down.
+    hass.async_create_background_task(
+        runner.async_run_manual(msg["zone"], seconds, msg["passes"], _now(), claimed=True),
+        f"watershed_manual_run_zone_{msg['zone']}")
     connection.send_result(msg["id"], {"zone": msg["zone"], "started": True, "seconds": seconds,
                                        "dry_run": control.dry_run, "overrode": not chk["allowed"]})
 
