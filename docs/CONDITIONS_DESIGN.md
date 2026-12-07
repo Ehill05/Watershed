@@ -76,11 +76,20 @@ Each card shows its live state: "Yarbo: docked · not holding", "Rain next 24 h:
 - Zone tiles: "held (soil wet)".
 - Log: one INFO line when a condition starts or stops affecting watering.
 
-## Rain credit (decide before building)
-When rain skips watering, does the rain count toward the period's pass goal (so the
-plan doesn't water extra to catch up), or do passes just carry forward? Counting it
-properly needs depth per pass (spring catch-cup test); until then a simple
-"rain ≥ X in counts as N passes" setting.
+## Rain credit (user's choice, per rain rule)
+Each rain rule (and any rule whose action is skip_today) has a setting for what the
+skipped watering means:
+- **Carry forward** (default): the skipped passes stay owed and the plan fits them
+  into later allowed days this period.
+- **Counts as watered**: the rain satisfies the goal and nothing is made up.
+  - Until depth per pass is measured (spring catch-cup test): "rain >= X in counts as
+    N passes", set by the user.
+  - After: Watershed converts the rain depth to passes from the measured depth per
+    pass, capped at what was owed today.
+- **Partly**: counts as watered up to N passes, carries forward the rest.
+
+The choice shows on the rule card ("Rain fell 0.5 in · counted as 2 passes") and in
+the Plan week view.
 
 ## Engine notes
 - Pure module `conditions.py` (tested like restrictions.py): evaluate(conditions,
