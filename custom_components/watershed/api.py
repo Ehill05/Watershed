@@ -109,19 +109,24 @@ class WatershedApi:
         scheds = _opt(scheds, {}, "/system/schedules")
         pref = _opt(pref, {}, "/system_pref")
 
-        zone_list = ZonesDashboard.from_api(zones).zones
-        if not self._zone_prefs_at or time.monotonic() - self._zone_prefs_at > ZONE_PREF_INTERVAL:
-            await self._refresh_zone_prefs([z.zone for z in zone_list])
-        return WatershedData(
-            system_info=SystemInfo.from_api(info),
-            dashboard=Dashboard.from_api(dash),
-            zones_dashboard=ZonesDashboard.from_api(zones),
-            schedules=Schedules.from_api(scheds).active,
-            device_status=DeviceStatus.from_api(dev),
-            system_pref=SystemPref.from_api(pref),
-            zone_prefs=dict(self._zone_prefs),
-            zone_shapes=dict(self._zone_shapes),
-        )
+        # A reply in a shape the parser doesn't expect (e.g. new firmware) is reported
+        # as a controller problem HA retries, not an unexpected crash with a traceback.
+        try:
+            zone_list = ZonesDashboard.from_api(zones).zones
+            if not self._zone_prefs_at or time.monotonic() - self._zone_prefs_at > ZONE_PREF_INTERVAL:
+                await self._refresh_zone_prefs([z.zone for z in zone_list])
+            return WatershedData(
+                system_info=SystemInfo.from_api(info),
+                dashboard=Dashboard.from_api(dash),
+                zones_dashboard=ZonesDashboard.from_api(zones),
+                schedules=Schedules.from_api(scheds).active,
+                device_status=DeviceStatus.from_api(dev),
+                system_pref=SystemPref.from_api(pref),
+                zone_prefs=dict(self._zone_prefs),
+                zone_shapes=dict(self._zone_shapes),
+            )
+        except (TypeError, ValueError, KeyError, AttributeError) as err:
+            raise WatershedApiError(f"unexpected reply from the controller: {type(err).__name__}: {err}") from err
 
     def invalidate_zone_prefs(self) -> None:
         """Re-read zone settings on the next poll (after Watershed changes one)."""

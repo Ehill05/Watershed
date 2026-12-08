@@ -19,6 +19,15 @@ from .const import (
 STEP_USER = vol.Schema({vol.Required(CONF_HOST): str})
 
 
+def _clean_host(raw: str) -> str:
+    """Accept what people paste: 'http://192.168.1.50/', ' 192.168.1.50 ' -> '192.168.1.50'."""
+    h = (raw or "").strip()
+    for pre in ("http://", "https://"):
+        if h.lower().startswith(pre):
+            h = h[len(pre):]
+    return h.split("/", 1)[0].strip()
+
+
 class WatershedConfigFlow(ConfigFlow, domain=DOMAIN):
     """Ask for the controller IP, verify it answers locally, create the entry."""
 
@@ -27,7 +36,7 @@ class WatershedConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
-            host = user_input[CONF_HOST].strip()
+            host = _clean_host(user_input[CONF_HOST])
             api = WatershedApi(host, async_get_clientsession(self.hass))
             try:
                 ping = await api.async_ping()
@@ -37,11 +46,14 @@ class WatershedConfigFlow(ConfigFlow, domain=DOMAIN):
                 controller_id = str(ping.get("id") or host)
                 await self.async_set_unique_id(controller_id)
                 self._abort_if_unique_id_configured()
+                # the controller's ID stays out of the title (it shows in screenshots)
                 return self.async_create_entry(
-                    title=f"Irrigreen {controller_id}",
+                    title="Irrigreen controller",
                     data={CONF_HOST: host},
                 )
-        return self.async_show_form(step_id="user", data_schema=STEP_USER, errors=errors)
+        # keep what was typed after an error, so it can be corrected rather than retyped
+        schema = self.add_suggested_values_to_schema(STEP_USER, user_input) if user_input else STEP_USER
+        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
 
     @staticmethod
     @callback

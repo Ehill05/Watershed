@@ -3,14 +3,17 @@
     "step": {
       "user": {
         "title": "Watershed",
-        "description": "Enter your controller's local IP address. You can find it with the local read tools, or in your router's device list.",
+        "description": "Enter your Irrigreen controller's local IP address, for example 192.168.1.50. Your router's list of connected devices shows it; reserving that address in the router keeps it from changing.",
         "data": {
           "host": "Controller IP address"
+        },
+        "data_description": {
+          "host": "Just the address, like 192.168.1.50. Watershed only talks to the controller on your home network."
         }
       }
     },
     "error": {
-      "cannot_connect": "Couldn't reach a controller at that address. Check the IP and that this machine is on the same network as the controller."
+      "cannot_connect": "Couldn't reach a controller at that address. Check the address, and that Home Assistant is on the same network as the controller."
     },
     "abort": {
       "already_configured": "This controller is already set up."
@@ -24,6 +27,10 @@
         "data": {
           "enable_control": "Enable watering control",
           "control_dry_run": "Dry run (log commands, don't send them)"
+        },
+        "data_description": {
+          "enable_control": "Off: Watershed only reads from the controller.",
+          "control_dry_run": "On: commands are built and logged but never sent. Clear it when you're ready for Watershed to water."
         }
       }
     }

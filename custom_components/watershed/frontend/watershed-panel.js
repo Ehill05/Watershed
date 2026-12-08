@@ -14,7 +14,7 @@
 // Irrigreen: each head's zone shape is programmable (50 points, distances from ~5 ft
 // out); how far a head can throw is set by system pressure - about 25 ft at 40 PSI,
 // 30 at 60, 35 at 80 - and is the same for every head. MAX_THROW_FT is only a fallback.
-const WS_VERSION = "0.28.1";
+const WS_VERSION = "0.28.2";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -868,6 +868,9 @@ class WatershedPanel extends HTMLElement {
     this._lmap = null; this._anchor = null; this._saveMsg = ""; this.__dirty = false;
     this._ctlMsg = null; this._ctlBusy = false;   // watering-control feedback + in-flight guard
   }
+  // HA tells a panel when it's on a narrow screen (sidebar hidden): show the menu button
+  set narrow(v) { this._narrow = !!v; this.toggleAttribute("narrow", this._narrow); }
+  get narrow() { return !!this._narrow; }
   set hass(h) {
     this._hass = h;
     if (!this._built) { this._built = true; this._keyFn = (e) => this._onKey(e); window.addEventListener("keydown", this._keyFn);
@@ -980,15 +983,24 @@ class WatershedPanel extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <link rel="stylesheet" href="/watershed_panel/leaflet/leaflet.css">
       <style>
-        :host{--bg:#0E1318;--panel:#141c24;--card:#141c24;--card2:#111920;--well:#0f1720;--line:#263240;--line2:#1d2731;--ink:#E8EEF2;--sub:#8CA0AD;--faint:#5d6f7c;
+        :host{--bg:#0E1318;--panel:#141c24;--card:#141c24;--card2:#111920;--well:#0f1720;--line:#263240;--line2:#1d2731;--ink:#E8EEF2;--sub:#8CA0AD;--faint:#7f919e;
               --teal:#35D0A5;--green:#5fbf2f;--blue:#4FA8E8;--amber:#E0A33C;--pink:#ff7a9c;
               --mon:#4FA8E8;--tue:#E0A33C;--wed:#B98CF0;--thu:#F07C82;--fri:#5ED4D8;--sat:#E9D45B;--sun:#E77FC3;
-              display:block;min-height:100vh;min-height:100dvh;box-sizing:border-box;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif;}
+              display:block;min-height:100vh;min-height:100dvh;box-sizing:border-box;isolation:isolate;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif;}
         /* One width and one left edge on every tab: title, tabs and page all line up,
            and nothing changes width when you switch tabs. */
         .wrap{max-width:1280px;margin:0 auto;padding:18px 24px 60px;box-sizing:border-box;}
         header{display:flex;align-items:center;gap:12px;height:44px;}
         header h1{font-size:20px;font-weight:700;margin:0;letter-spacing:-.2px;}
+        :focus-visible{outline:2px solid var(--teal);outline-offset:2px;}
+        /* touch screens: controls at least 40px tall, so they're easy to hit with a finger */
+        @media (pointer:coarse){ .xbtn,.back,nav button,.xseg button{min-height:40px;} .xbtn.sm{min-height:36px;} }
+        /* (isolation above keeps the map's controls - Leaflet stacks them at z-index 400-1000 -
+            under Home Assistant's own menu and dialogs) */
+        /* Home Assistant hides its sidebar on narrow screens; a panel has to offer the button */
+        .hamenu{display:none;background:none;border:0;color:var(--ink);width:44px;height:44px;margin-left:-10px;border-radius:50%;cursor:pointer;align-items:center;justify-content:center;}
+        :host([narrow]) .hamenu{display:inline-flex;}
+        .hamenu:hover{background:rgba(255,255,255,.06);}
         header .sp{flex:1;} header .brk{display:none;}
         nav{display:flex;gap:2px;border-bottom:1px solid var(--line);margin:6px 0 20px;overflow-x:auto;scrollbar-width:none;}
         nav button{background:none;border:0;color:var(--sub);padding:10px 14px;font-size:14px;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap;font-family:inherit;}
@@ -1009,7 +1021,7 @@ class WatershedPanel extends HTMLElement {
         .rule .bar{align-self:stretch;min-height:40px;border-radius:3px;background:#2a3744;} .rule.active .bar{background:var(--k);} .rule.off{opacity:.5;}
         .rule .nm{font-weight:700;font-size:13.5px;} .rule .sent{font-size:12.5px;color:var(--sub);margin-top:3px;line-height:1.5;} .rule .sent b{color:var(--ink);font-weight:600;}
         .rule .live{font-size:12px;white-space:nowrap;text-align:right;min-width:110px;} .rule .live small{display:block;color:var(--faint);font-size:11px;margin-top:2px;}
-        .xseg.mini button{padding:4px 9px;font-size:11px;}
+        .xseg.mini button{padding:5px 10px;font-size:12px;min-height:28px;}
         .cadd{width:100%;border:1px dashed #33414f;border-radius:12px;padding:14px;margin-top:8px;display:flex;align-items:center;gap:10px;color:var(--sub);font-size:13px;background:none;cursor:pointer;font-family:inherit;text-align:left;} .cadd b{color:var(--teal);}
         .future{font-size:12px;color:var(--faint);margin-top:8px;padding-left:2px;}
         .modal .lbl{display:block;font-size:12px;color:var(--sub);font-weight:600;margin:16px 0 6px;}
@@ -1044,7 +1056,7 @@ class WatershedPanel extends HTMLElement {
         .rgrid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:14px;}
         .chead{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap;}
         .ph .sub{color:var(--sub);font-size:13px;margin-top:3px;}
-        .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;} @media (max-width:860px){.grid2{grid-template-columns:1fr;}}
+        .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;} @media (max-width:860px){.grid2{grid-template-columns:minmax(0,1fr);}}
         .well{background:var(--well);border:1px solid var(--line);border-radius:12px;padding:12px;}
         .days{display:inline-flex;gap:3px;}
         .days i{width:17px;height:17px;border-radius:5px;font-size:9px;font-weight:800;font-style:normal;display:inline-flex;align-items:center;justify-content:center;color:#3d4c58;border:1px solid #23303b;box-sizing:border-box;}
@@ -1071,11 +1083,11 @@ class WatershedPanel extends HTMLElement {
         .tl{position:relative;height:30px;background:#0b1218;border:1px solid var(--line);border-radius:8px;margin-top:10px;}
         .tl.tall{height:70px;border-radius:10px;}
         .tl .win{position:absolute;top:0;bottom:0;background:#13221c;border-left:1px dashed #2f6b57;border-right:1px dashed #2f6b57;}
-        .tl .win span{position:absolute;top:4px;left:6px;font-size:10px;color:#6fae95;white-space:nowrap;}
+        .tl .win span{position:absolute;top:4px;left:6px;font-size:11px;color:#7cc2a6;white-space:nowrap;}
         .tl .blk{position:absolute;top:6px;bottom:6px;background:var(--teal);border-radius:5px;}
         .tl .run{position:absolute;height:22px;bottom:10px;border-radius:5px;color:#0b1015;font-size:10px;font-weight:700;padding:4px 6px;overflow:hidden;white-space:nowrap;box-sizing:border-box;}
         .tl .now{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink);}
-        .ax{position:relative;height:16px;font-size:10px;color:var(--faint);margin-top:4px;} .ax span{position:absolute;transform:translateX(-50%);white-space:nowrap;}
+        .ax{position:relative;height:16px;font-size:11px;color:var(--faint);margin-top:4px;} .ax span{position:absolute;transform:translateX(-50%);white-space:nowrap;}
         .week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px;margin-top:14px;}
         .day{border:1px solid var(--line);border-radius:12px;padding:10px;height:230px;display:flex;flex-direction:column;box-sizing:border-box;}
         .day.off{opacity:.45;} .day.today{border-color:#1f6b4f;box-shadow:0 0 0 1px #1f6b4f inset;}
@@ -1083,7 +1095,7 @@ class WatershedPanel extends HTMLElement {
         .day:not(.off) .dnum{color:var(--dc);}
         .stack{flex:1;display:flex;flex-direction:column;justify-content:flex-end;gap:4px;min-height:0;overflow:hidden;} .off .stack{justify-content:center;}
         .zbar{border-radius:5px;background:var(--dc);color:#07140f;font-size:10px;font-weight:700;padding:2px 5px;white-space:nowrap;overflow:hidden;flex:none;}
-        .dpill{font-size:10px;color:var(--sub);text-align:center;margin-top:6px;} .noh{color:var(--sub);font-size:11px;text-align:center;}
+        .dpill{font-size:11px;color:var(--sub);text-align:center;margin-top:6px;} .noh{color:var(--sub);font-size:11px;text-align:center;}
         .zl{display:grid;grid-template-columns:minmax(0,1fr) 110px 110px 100px;gap:10px;align-items:center;font-size:13px;padding:9px 0;border-top:1px solid var(--line2);}
         .zl.h{color:var(--sub);font-size:11px;font-weight:600;border-top:0;}
         .step{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:8px;overflow:hidden;}
@@ -1095,7 +1107,7 @@ class WatershedPanel extends HTMLElement {
         .tier .sw{width:10px;align-self:stretch;border-radius:5px;background:var(--tc,#394a57);flex:none;}
         .tname{font-weight:700;font-size:14px;} .trule{font-size:12px;color:var(--sub);margin:2px 0 8px;}
         .clock{position:relative;height:8px;border-radius:4px;background:#1f2a34;width:150px;} .clock b{position:absolute;top:0;bottom:0;background:var(--teal);border-radius:4px;}
-        .cax{display:flex;justify-content:space-between;width:150px;font-size:9px;color:var(--faint);margin-top:3px;}
+        .cax{display:flex;justify-content:space-between;width:150px;font-size:10.5px;color:var(--faint);margin-top:3px;}
         .wk{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin-top:12px;height:140px;} .wk > div{display:flex;flex-direction:column;}
         .wk .col{flex:1;display:flex;flex-direction:column;justify-content:flex-end;gap:3px;} .wk .seg2{border-radius:4px;background:var(--dc);}
         .wk .lb{font-size:11px;color:var(--sub);text-align:center;margin-top:4px;} .wk [style*="--dc"] .lb{color:var(--dc);font-weight:700;}
@@ -1188,7 +1200,7 @@ class WatershedPanel extends HTMLElement {
         .demobar input[type=range]{accent-color:var(--teal);}
         .zline{display:flex;align-items:center;gap:8px;font-size:13px;padding:4px 2px;cursor:pointer;border-radius:6px;} .zline:hover{background:#1d2a33;} .zline span:last-child{margin-left:auto;}
         .zpage{display:grid;grid-template-columns:minmax(260px,360px) 1fr;gap:14px;} @media (max-width:760px){.zpage{grid-template-columns:1fr;}}
-        .back{background:none;border:0;color:var(--teal);cursor:pointer;font-size:13px;padding:0;margin-bottom:10px;}
+        .back{background:none;border:0;color:var(--teal);cursor:pointer;font-size:14px;padding:6px 2px;min-height:32px;display:inline-flex;align-items:center;margin-bottom:6px;font-family:inherit;}
         .field{display:flex;flex-direction:column;gap:4px;margin:10px 0;} .field input[type=text],.field input:not([type]){width:100%;max-width:520px;}
         .chk{display:flex;align-items:center;gap:8px;font-size:13px;margin:10px 0;}
         /* Phones: one column everywhere, nothing wider than the screen. */
@@ -1214,7 +1226,7 @@ class WatershedPanel extends HTMLElement {
           .tile > .days{left:14px;right:auto;}
           .week{gap:4px;} .day{padding:6px 2px;height:170px;border-radius:9px;}
           .dnum{font-size:15px;margin-bottom:4px;} .dname{font-size:11px;}
-          .zbar{font-size:0;padding:0;min-height:6px;} .noh{display:none;} .dpill{font-size:9px;line-height:1.3;}
+          .zbar{font-size:0;padding:0;min-height:6px;} .noh{display:none;} .dpill{font-size:11px;line-height:1.25;}
           .zl{grid-template-columns:108px 104px minmax(0,1fr);row-gap:6px;}
           .zl > :first-child{grid-column:1 / -1;font-weight:600;}
           .zl.h{display:none;}
@@ -1225,13 +1237,22 @@ class WatershedPanel extends HTMLElement {
           .rule .live{grid-column:2;grid-row:2;text-align:left;min-width:0;white-space:normal;}
           .cnow > .sub{text-align:left !important;flex-basis:100%;}
           .sech{flex-wrap:wrap;}
+          .layers .grp{flex-wrap:wrap;}
+        }
+        /* the smallest phones (320-380px wide) */
+        @media (max-width:380px){
+          .wrap{padding:10px 8px 40px;}
+          .card{padding-left:12px;padding-right:12px;}
+          .zl{grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
+          .phact select,#rtpl{min-width:0;width:100%;} .wrow input[type=time]{width:auto;flex:1 1 0;min-width:0;}
+          .week{gap:2px;} .day{padding:6px 1px;} .dpill{font-size:10px;overflow-wrap:anywhere;hyphens:auto;}
         }
       </style>
       <div class="wrap">
-        <header><h1>Watershed</h1><span class="sp"></span><span class="brk"></span><span id="heldchip"></span><span id="tierchip"></span>
+        <header><button id="hamenu" class="hamenu" aria-label="Open the Home Assistant menu" title="Home Assistant menu"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg></button><h1>Watershed</h1><span class="sp"></span><span class="brk"></span><span id="heldchip"></span><span id="tierchip"></span>
           <span class="xchip state c-off" id="state">…</span>
           <button class="xbtn stop sm" id="stopall" disabled>■ Stop all</button></header>
-        <nav id="nav"></nav>
+        <nav id="nav" aria-label="Watershed pages"></nav>
         <div id="body"></div>
       </div>`;
     this._renderNav();
@@ -1240,6 +1261,7 @@ class WatershedPanel extends HTMLElement {
       this._goTab(b.dataset.t);
     });
     this.shadowRoot.getElementById("stopall").addEventListener("click", () => this._stopAll());
+    this.shadowRoot.getElementById("hamenu").addEventListener("click", () => this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true })));
     this.shadowRoot.getElementById("tierchip").addEventListener("click", () => this._goTab("restrictions"));
     this.shadowRoot.getElementById("heldchip").addEventListener("click", () => this._goTab("conditions"));
   }
@@ -1256,7 +1278,7 @@ class WatershedPanel extends HTMLElement {
     const tabs = [["yard", "Yard"], ["zones", "Zones"], ["plan", "Plan"], ["restrictions", "Restrictions"], ["conditions", "Conditions"], ["editor", "Map editor"], ["settings", "Settings"]];
     if (this._tab === "schedule" || this._tab === "profiles") this._tab = this._tab === "profiles" ? "editor" : "settings";
     const keep = nav.scrollLeft;
-    nav.innerHTML = tabs.map(([k, l]) => `<button data-t="${k}" class="${this._tab === k ? "on" : ""}">${l}</button>`).join("");
+    nav.innerHTML = tabs.map(([k, l]) => `<button data-t="${k}" class="${this._tab === k ? "on" : ""}" ${this._tab === k ? 'aria-current="page"' : ""}>${l}</button>`).join("");
     nav.scrollLeft = keep;
     // On a phone the tabs scroll sideways: keep the open one in view, and fade the
     // edge only while there are more tabs off to the right.
@@ -1774,7 +1796,7 @@ class WatershedPanel extends HTMLElement {
     }).join("");
     const grp = []; for (const x of day.runs) { const g = grp[grp.length - 1]; if (g && g.zone === x.zone) g.n++; else grp.push({ zone: x.zone, start: x.start, n: 1 }); }
     const list = grp.length ? grp.map((x) => `${this._fmt12(this._hm(x.start))} ${this._esc(this._zoneMeta(x.zone).name)}${x.n > 1 ? " \u00d7" + x.n : ""}`).join(" \u00b7 ") : "Nothing left to run today.";
-    return `<div style="display:flex;gap:14px;margin-top:12px">${blocks}</div><div class="sub" style="color:var(--sub);font-size:12px;margin-top:4px">${list}</div>`;
+    return `<div style="display:flex;flex-wrap:wrap;gap:14px;margin-top:12px">${blocks}</div><div class="sub" style="color:var(--sub);font-size:12px;margin-top:4px">${list}</div>`;
   }
   _wirePlan() {
     const body = this.shadowRoot.getElementById("body"); if (!body || !this._sched) return;
@@ -2110,13 +2132,21 @@ class WatershedPanel extends HTMLElement {
   }
   _modal(id, html, onClose) {
     const r = this.shadowRoot; let m = r.getElementById(id);
-    if (html == null) { if (m) m.remove(); return null; }
-    if (!m) { m = document.createElement("div"); m.id = id; m.className = "modal"; r.appendChild(m); }
-    const close = () => { m.remove(); if (onClose) onClose(); };
+    if (html == null) { if (m) { m.remove(); this._modalGone(m); } return null; }
+    const fresh = !m;
+    if (fresh) { m = document.createElement("div"); m.id = id; m.className = "modal"; m._back = r.activeElement || null; r.appendChild(m); }
+    const close = () => { m.remove(); this._modalGone(m); if (onClose) onClose(); };
+    m._close = close;
     m.innerHTML = html; m.onclick = (e) => { if (e.target === m) close(); };
     m.querySelectorAll("[data-x]").forEach((b) => b.addEventListener("click", close));
+    // a dialog: screen readers treat the rest as inert; keyboard focus starts inside it
+    const sh = m.querySelector("[role=dialog]"); if (sh) sh.setAttribute("aria-modal", "true");
+    // (also after a re-render, which replaces the dialog's contents and drops focus)
+    setTimeout(() => { if (!m.isConnected || m.contains(r.activeElement)) return; const f = m.querySelector("input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea, button:not([disabled]):not([data-x])") || m.querySelector("button"); if (f) f.focus({ preventScroll: true }); }, 0);
     return m;
   }
+  // after a dialog closes, put keyboard focus back where it was
+  _modalGone(m) { const b = m && m._back; if (b && b.isConnected && b.focus) b.focus({ preventScroll: true }); }
 
   /* --- entity picker: any entity, with the tests that fit it --- */
   async _openPicker(kind, onPick, onCancel) {
@@ -2902,7 +2932,9 @@ class WatershedPanel extends HTMLElement {
         if (++fails < 3 || said || this._sat().layer !== id) return;
         said = true;
         const why = (ev.tile && ev.tile.src) ? await this._tileProblem(ev.tile.src) : null;
-        this._tileNote(`${this._source(id).name} isn't loading. ${why || "Check its address and key in Settings → Map sources."}`);
+        // a built-in source has no address or key to check: it's the connection (or the service)
+        const src = this._source(id), fallback = src.custom ? "Check its address and key in Settings → Map sources." : (navigator.onLine === false ? "This device looks offline." : "Check this device's internet connection, or pick another map in Settings → Map sources.");
+        this._tileNote(`${src.name} isn't loading. ${why || fallback}`);
       });
     }
   }
@@ -3331,6 +3363,9 @@ class WatershedPanel extends HTMLElement {
     const center = this._homeLatLng();
     this._anchor = center;
     const map = this._lmap = L.map(el, { center, zoom: 19, zoomControl: true, maxZoom: 23 });
+    // Leaflet focuses the map on a press (for keyboard panning); without preventScroll the
+    // browser scrolls the map into view first, so on a phone the first tap is lost to a jump
+    { const c = map.getContainer(), f = HTMLElement.prototype.focus; c.focus = function (o) { f.call(this, Object.assign({ preventScroll: true }, o || {})); }; }
     this._bases = null; this._buildBases();
     map.on("zoomanim", (ev) => this._applyOffset(ev.zoom));
     map.on("zoomend", () => this._applyOffset());
@@ -3857,6 +3892,11 @@ class WatershedPanel extends HTMLElement {
     const e = this.shadowRoot.getElementById("hint"); if (e) e.textContent = h.zone != null ? `Deleted the head for zone ${h.zone}.` : "Deleted the unnumbered head.";
   }
   _onKey(ev) {           // Delete / Backspace removes the selected head while editing heads
+    if (ev.key === "Escape") {   // Escape closes the top dialog
+      const ms = this.shadowRoot.querySelectorAll(".modal"); const m = ms[ms.length - 1];
+      if (m) { ev.preventDefault(); const x = m.querySelector("[data-x]"); if (x) x.click(); else if (m._close) m._close(); else m.remove(); }
+      return;
+    }
     if (ev.key !== "Delete" && ev.key !== "Backspace") return;
     const t = (ev.composedPath && ev.composedPath()[0]) || ev.target;
     if (t && /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName || "")) return;
