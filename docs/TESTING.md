@@ -125,10 +125,16 @@ the controller wasn't changed.
       its neighbours shrink, nothing else changes.
 - [ ] Switch Method to *rays*, Auto-layout, compare; switch back. The choice is kept
       after a reload.
+- [ ] Seam overlap: try minimal and 1 ft. At 1 ft, neighbouring zones visibly overlap
+      by about a foot along each seam, but never past the lawn edge, into a building or
+      past a head's reach.
+- [ ] In spring, after watching real runs: if seams show dry streaks, raise Seam
+      overlap; if they look soggy, lower it.
 - [ ] Optional, on a computer with Node: `node tests/js/layout_battery.js
       custom_components/watershed/frontend/watershed-panel.js 100` and
       `node tests/js/fixed_yards.js custom_components/watershed/frontend/watershed-panel.js`
-      both pass.
+      both pass (set `OVERLAP=1` in the environment to test with a 1 ft seam overlap;
+      in PowerShell: `$env:OVERLAP = "1"`).
 
 ### Locating heads
 - [ ] Map editor → Heads → Reference points: click two or three fixed points (house

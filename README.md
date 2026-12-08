@@ -123,7 +123,10 @@ and a Stop all button, plus a Held chip when a condition is holding watering.
   outside the yard line count as on it; only numbered heads get zones). Two methods:
   *watershed* (default) labels every 3 in square of lawn with its head and outlines
   each head's squares, guaranteeing the outline holds all of them within the
-  50-point limit; *rays* looks out along directions from each head. Both are checked
+  50-point limit; *rays* looks out along directions from each head. With watershed,
+  *Seam overlap* (minimal / 6 in / 1 ft / 1.5 ft; default 6 in) makes each zone spray
+  that far past the line where it meets a neighbour, where its head can reach and see,
+  to absorb the roughly foot-wide scatter of where heads land. Both are checked
   by a randomized test battery (`tests/js/layout_battery.js`), and **orient each
   head** (drag a handle to the real direction its stream points at startup) so the
   map frame can later be registered to the controller's angle-zero. Mark **no-spray

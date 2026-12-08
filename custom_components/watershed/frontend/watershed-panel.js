@@ -24,7 +24,7 @@ const DEMO_DWELL = 6;        // seconds of demo time each zone waters
 const DEMO_PASSES = 2;       // passes shown per zone in the demo
 const FT_PER_M = 3.28084, M_PER_DEG = 111320;
 const OBSTACLE_TYPES = { house: "#8892a0", bed: "#7a9a5a", patio: "#b6a06a", other: "#9a7db0" };
-const DEFAULT_SETTINGS = { layoutMethod: "watershed", hideSchedules: false, shapeCCW: false, throwMode: "psi", psi: 60, throwFt: 30, layers: { heads: true, zones: true, areas: true, obstacles: true, throw: false } };
+const DEFAULT_SETTINGS = { layoutMethod: "watershed", seamOverlap: 0.5, hideSchedules: false, shapeCCW: false, throwMode: "psi", psi: 60, throwFt: 30, layers: { heads: true, zones: true, areas: true, obstacles: true, throw: false } };
 const DEFAULT_SCHED = { period: "week", windows: [{ start: "04:00", end: "07:00" }], allowed: { rule: "all", weekdays: [], interval: 1, anchor: null }, zones: {} };
 const RULE_LABELS = [["all", "Every allowed day"], ["odd", "Odd calendar days"], ["even", "Even calendar days"], ["weekdays", "Specific weekdays"], ["interval", "Every N days"]];
 const PRETTY = { grass_cool_weather: "Cool-season grass", grass_warm_weather: "Warm-season grass", sun_all: "Full sun", sun_partial: "Partial sun", sun_shade: "Shade" };
@@ -483,15 +483,37 @@ const ALR = {
     // 5. convert each region to one distance per direction, then to the point cap
     const polys = {};
     const labelAt = (x, y) => { const i = Math.floor((x - x0) / g), j = Math.floor((y - y0) / g); return (i < 0 || j < 0 || i >= W || j >= H) ? -1 : lab[j * W + i]; };
-    const STEPS = 1440, TAU = 2 * Math.PI, pad = g * 0.71;
+    const STEPS = 1440, TAU = 2 * Math.PI, pad = g * 0.71, ov = Math.max(0, Math.min(3, +opt.overlap || 0));
     live.forEach((h, k) => {
       // farthest edge of the head's own pixels in each direction bin; a pixel counts in
       // every bin its footprint touches, so the outline can never cut a corner off one
       const R = h.maxR || MAX_THROW_FT, pix = [], far = new Float64Array(STEPS);
       const i0 = Math.max(0, Math.floor((h.x - R - x0) / g)), i1 = Math.min(W - 1, Math.ceil((h.x + R - x0) / g));
       const j0 = Math.max(0, Math.floor((h.y - R - y0) / g)), j1 = Math.min(H - 1, Math.ceil((h.y + R - y0) / g));
+      // the head's own squares, plus (seam overlap) a neighbour's squares within `ov` ft of
+      // them that this head can also water - so it sprays that far past the seam
+      const BW = i1 - i0 + 1, mine = new Uint8Array(BW * (j1 - j0 + 1));
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (lab[j * W + i] === k) mine[(j - j0) * BW + (i - i0)] = 1;
+      if (ov > 0) {
+        const n = Math.ceil(ov / g), r2 = (ov / g) ** 2, add = [];
+        for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+          if (lab[j * W + i] !== k) continue;
+          // only from squares on a seam (next to another head's ground)
+          let seam = false;
+          for (let dj = -1; dj <= 1 && !seam; dj++) for (let di = -1; di <= 1; di++) { const ii = i + di, jj = j + dj; if (ii >= 0 && jj >= 0 && ii < W && jj < H) { const L = lab[jj * W + ii]; if (L >= 0 && L !== k) { seam = true; break; } } }
+          if (!seam) continue;
+          for (let dj = -n; dj <= n; dj++) for (let di = -n; di <= n; di++) {
+            if (di * di + dj * dj > r2) continue;
+            const ii = i + di, jj = j + dj; if (ii < i0 || jj < j0 || ii > i1 || jj > j1) continue;
+            const m = (jj - j0) * BW + (ii - i0); if (mine[m]) continue;
+            const L = lab[jj * W + ii]; if (L < 0 || L === k) continue;
+            mine[m] = 2; add.push(ii, jj);
+          }
+        }
+        for (let q = 0; q < add.length; q += 2) { const ii = add[q], jj = add[q + 1]; if (!sees(k, cx(ii), cy(jj))) mine[(jj - j0) * BW + (ii - i0)] = 0; }
+      }
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-        if (lab[j * W + i] !== k) continue;
+        if (!mine[(j - j0) * BW + (i - i0)]) continue;
         const dx = cx(i) - h.x, dy = cy(j) - h.y, d = Math.hypot(dx, dy);
         pix.push(dx, dy);
         if (d < pad) continue;
@@ -4066,7 +4088,8 @@ class WatershedPanel extends HTMLElement {
     // watershed: label the whole yard at once, then outline each head's region;
     // rays: work each zone out by looking along directions from its head
     const method = this._settings().layoutMethod === "rays" ? "rays" : "watershed";
-    const ws = method === "watershed" ? ALR.layout(all.filter((j) => !j.inObstacle && !j.offLawn), obstacles).polys : null;
+    const ov = this._settings().seamOverlap, ws = method === "watershed"
+      ? ALR.layout(all.filter((j) => !j.inObstacle && !j.offLawn), obstacles, { overlap: ov == null ? 0.5 : +ov }).polys : null;
     for (const h of all) {
       if (h.zone == null) continue;                       // unassigned: still blocks neighbours, gets no zone
       if (h.inObstacle) { zones[h.zone] = []; notes.push(`zone ${h.zone} is inside an obstacle`); continue; }
@@ -4132,6 +4155,9 @@ class WatershedPanel extends HTMLElement {
         <select id="almethod" title="How Auto-layout divides the yard. Watershed labels every 3 in square of lawn with the head that reaches it most easily, then outlines each head's squares. Rays looks out along directions from each head.">
           <option value="watershed" ${this._settings().layoutMethod !== "rays" ? "selected" : ""}>Method: watershed</option>
           <option value="rays" ${this._settings().layoutMethod === "rays" ? "selected" : ""}>Method: rays</option></select>
+        ${(() => { const ov = this._settings().seamOverlap == null ? 0.5 : +this._settings().seamOverlap, rays = this._settings().layoutMethod === "rays";
+          return `<select id="alov" ${rays ? "disabled" : ""} title="${rays ? "Seam overlap is for the watershed method." : "How far each zone sprays past the line where it meets a neighbour. Heads land within about a foot of where they aim, so some overlap stops dry streaks along the seams. Only where the head can actually reach and see."}">
+            ${[[0, "minimal"], [0.5, "6 in"], [1, "1 ft"], [1.5, "1.5 ft"]].map(([v, l]) => `<option value="${v}" ${Math.abs(v - ov) < 1e-6 ? "selected" : ""}>Seam overlap: ${l}</option>`).join("")}</select>`; })()}
         <select id="profsel" title="load a saved set of zone shapes"><option value="">Profile: ${this._esc(this._activeName())}</option>${(this._map.profiles || []).map((p) => `<option value="${p.id}">Load: ${this._esc(p.name)}</option>`).join("")}</select>`;
     }
     tb.innerHTML = `<div class="tools"><span class="lbl">Editing:</span><span class="seg">${seg("areas", "Yard areas")}${seg("obstacles", "Obstacles")}${seg("heads", "Heads")}${seg("zones", "Zones")}</span>
@@ -4158,7 +4184,8 @@ class WatershedPanel extends HTMLElement {
     });
     on("zonesel", (el) => { const n = parseInt(el.value, 10); if (isNaN(n)) return; this._selectHead(this._map.heads.find((h) => h.zone === n)); this._renderMapToolbar(); this._redraw(); });
     on("auto", () => this._autoLayout());
-    on("almethod", (el) => { if (!this._map.settings) this._map.settings = Object.assign({}, DEFAULT_SETTINGS); this._map.settings.layoutMethod = el.value === "rays" ? "rays" : "watershed"; this._dirty = true; });
+    on("alov", (el) => { if (!this._map.settings) this._map.settings = Object.assign({}, DEFAULT_SETTINGS); this._map.settings.seamOverlap = Math.max(0, Math.min(1.5, parseFloat(el.value) || 0)); this._dirty = true; });
+    on("almethod", (el) => { if (!this._map.settings) this._map.settings = Object.assign({}, DEFAULT_SETTINGS); this._map.settings.layoutMethod = el.value === "rays" ? "rays" : "watershed"; this._dirty = true; this._renderMapToolbar(); });
     on("autofit", () => this._autoFit());
     on("covchk", () => this._checkCoverage());
     on("autofit1", () => { const h = this._selHeadObj(); if (h) this._autoFit(h.zone); });

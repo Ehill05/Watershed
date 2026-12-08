@@ -7,6 +7,9 @@ const src = fs.readFileSync(process.argv[2], "utf8");
 const lib = new Function(src.slice(0, src.indexOf("class WatershedPanel")) + "\nreturn { AL, ALR: typeof ALR !== 'undefined' ? ALR : null, MAX_POINTS };")();
 const { AL, ALR, MAX_POINTS } = lib;
 const TRIALS = +(process.argv[3] || 200);
+// seam overlap (ft) for the watershed method; also checked: every spot within that far of
+// a head's own ground, that the head can water, must be inside its zone
+const OVERLAP = +(process.env.OVERLAP || 0);
 let seed = +(process.argv[4] || 1);
 const rnd = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
 const U = (a, b) => a + (b - a) * rnd();
@@ -75,7 +78,8 @@ function nearEdge(x, y, Y, e) {
   return false;
 }
 function runMethod(method, Y) {
-  if (method === "raster") return ALR.layout(Y.heads, Y.obs).polys;
+  if (method === "raster") return Object.defineProperty(ALR.layout(Y.heads, Y.obs, { overlap: OVERLAP }).polys, "__method", { value: "raster" });
+  if (false) return ALR.layout(Y.heads, Y.obs, { overlap: OVERLAP }).polys;
   const out = {}; for (const h of Y.heads) out[h.id] = AL.zoneFor(h, Y.heads, Y.yard, Y.obs); return out;
 }
 
@@ -117,6 +121,49 @@ function measure(Y, polys) {
         for (const q of [i > 0 ? p - 1 : -1, i < W - 1 ? p + 1 : -1, j > 0 ? p - W : -1, j < H - 1 ? p + W : -1]) if (q >= 0 && M[q] && !seen[q]) { seen[q] = 1; st.push(q); } }
       best = Math.max(best, c); }
     return best * G * G; };
+  // seam overlap check (independent ownership: least distance / reach among heads that
+  // can water the spot)
+  let ovMiss = 0, ovNeed = 0; const ovDry = new Uint8Array(W * H);
+  if (OVERLAP > 0 && polys.__method === "raster") {
+    const own = new Int16Array(W * H).fill(-1), can = Y.heads.map(() => new Uint8Array(W * H));
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+      const x = x0 + i * G + off, y = y0 + j * G + off; let bk = -1, bs = Infinity;
+      Y.heads.forEach((h, k) => { if (canWater(h, x, y, Y.yard, Y.obs)) { can[k][j * W + i] = 1; const sc = Math.hypot(x - h.x, y - h.y) / h.maxR; if (sc < bs) { bs = sc; bk = k; } } });
+      own[j * W + i] = bk;
+    }
+    // a spot counts as a head's own only if most of its neighbours are too: a thin spike
+    // of ground (a sightline between obstacles) may go to a neighbour, which waters it anyway
+    const solid = new Int16Array(W * H).fill(-1);
+    for (let j = 1; j < H - 1; j++) for (let i = 1; i < W - 1; i++) { const o = own[j * W + i]; if (o < 0) continue; let c = 0;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) if ((di || dj) && own[(j + dj) * W + i + di] === o) c++;
+      if (c >= 5) solid[j * W + i] = o; }
+    // ...and only the patch joined to the head itself: a head's zone is one piece, so a
+    // detached patch of its ground is watered by a neighbour, and so is the band round it
+    Y.heads.forEach((h, k) => {
+      const seen = new Uint8Array(W * H); let bestPix = null, bestD = Infinity;
+      for (let s0 = 0; s0 < W * H; s0++) { if (solid[s0] !== k || seen[s0]) continue;
+        const st = [s0], pix = []; seen[s0] = 1; let dmin = Infinity;
+        while (st.length) { const q = st.pop(); pix.push(q); const i = q % W, j = (q - i) / W; dmin = Math.min(dmin, Math.hypot(x0 + i * G + off - h.x, y0 + j * G + off - h.y));
+          for (const q2 of [i > 0 ? q - 1 : -1, i < W - 1 ? q + 1 : -1, j > 0 ? q - W : -1, j < H - 1 ? q + W : -1]) if (q2 >= 0 && !seen[q2] && solid[q2] === k) { seen[q2] = 1; st.push(q2); } }
+        if (dmin < bestD) { bestD = dmin; bestPix = pix; } }
+      const keep = new Set(bestPix || []);
+      for (let q = 0; q < W * H; q++) if (solid[q] === k && !keep.has(q)) solid[q] = -1;
+    });
+    const rad = OVERLAP - 0.35, n = Math.ceil(rad / G);
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+      const idx = j * W + i, o = own[idx]; if (o < 0) continue;
+      const x = x0 + i * G + off, y = y0 + j * G + off;
+      if (nearEdge(x, y, Y, 0.15)) continue;
+      Y.heads.forEach((h, k) => {
+        if (k === o || !can[k][idx]) return;
+        let near = false;
+        for (let dj = -n; dj <= n && !near; dj++) for (let di = -n; di <= n; di++) { const ii = i + di, jj = j + dj; if (ii < 0 || jj < 0 || ii >= W || jj >= H) continue; if (solid[jj * W + ii] === k && Math.hypot(di, dj) * G <= rad) { near = true; break; } }
+        if (!near) return;
+        ovNeed++;
+        const P = polys[h.id]; if (!(P && P.length >= 3 && inPoly(x, y, P))) { ovMiss++; ovDry[idx] = 1; }
+      });
+    }
+  }
   const simple = Y.heads.every((h) => !(polys[h.id] && polys[h.id].length >= 3 && selfCrossing(polys[h.id])));
   const cap = Y.heads.every((h) => !polys[h.id] || polys[h.id].length <= MAX_POINTS);
   // own ground: the spot 1 ft from the head toward its zone's middle is in its zone (when it has one)
@@ -124,13 +171,13 @@ function measure(Y, polys) {
     const mx = p.reduce((s, q) => s + q.x, 0) / p.length - h.x, my = p.reduce((s, q) => s + q.y, 0) / p.length - h.y, d = Math.hypot(mx, my) || 1;
     return inPoly(h.x + mx / d * 0.6, h.y + my / d * 0.6, p) || p.some((q) => Math.hypot(q.x - h.x, q.y - h.y) < 1e-6); });
   const lostHeads = Y.heads.filter((h) => { const p = polys[h.id]; const canAny = canWater(h, h.x + 1, h.y, Y.yard, Y.obs) || canWater(h, h.x - 1, h.y, Y.yard, Y.obs) || canWater(h, h.x, h.y + 1, Y.yard, Y.obs) || canWater(h, h.x, h.y - 1, Y.yard, Y.obs); return canAny && (!p || p.length < 3 || area(p) < 4); }).length;
-  return { need, gapPct: 100 * gap / Math.max(1, need), dryBlob: biggest(dry), dblPct: 100 * dbl / Math.max(1, need), spillBlob: biggest(spill), simple, cap, own, lostHeads };
+  return { ovPct: 100 * ovMiss / Math.max(1, ovNeed), ovBlob: OVERLAP > 0 ? biggest(ovDry) : 0, need, gapPct: 100 * gap / Math.max(1, need), dryBlob: biggest(dry), dblPct: 100 * dbl / Math.max(1, need), spillBlob: biggest(spill), simple, cap, own, lostHeads };
 }
 
 // ---------- run ----------
 const methods = ALR ? ["raster", "rays"] : ["rays"];
 const LIM = { gapPct: 0.5, dryBlob: 1.0, spillBlob: 1.0 };
-const tally = {}; for (const m of methods) tally[m] = { fail: 0, worst: { gapPct: 0, dryBlob: 0, spillBlob: 0, dblPct: 0 }, sum: { gapPct: 0, dblPct: 0 }, why: {}, ms: 0, stab: 0, det: 0 };
+const tally = {}; for (const m of methods) tally[m] = { fail: 0, worst: { gapPct: 0, dryBlob: 0, spillBlob: 0, dblPct: 0, ovBlob: 0, ovPct: 0 }, sum: { gapPct: 0, dblPct: 0 }, why: {}, ms: 0, stab: 0, det: 0 };
 for (let t = 0; t < TRIALS; t++) {
   const Y = randomYard(); if (Y.heads.length < 2) continue;
   for (const m of methods) {
@@ -143,7 +190,8 @@ for (let t = 0; t < TRIALS; t++) {
     if (r.gapPct > LIM.gapPct) why.push("uncovered > 0.5%");
     if (r.dryBlob > LIM.dryBlob) why.push("dry spot > 1 sq ft");
     if (r.spillBlob > LIM.spillBlob) why.push("spray where head can't water > 1 sq ft");
-    for (const k of ["gapPct", "dryBlob", "spillBlob", "dblPct"]) T.worst[k] = Math.max(T.worst[k], r[k]);
+    if (r.ovBlob > 1) why.push("seam overlap short > 1 sq ft");
+    for (const k of ["gapPct", "dryBlob", "spillBlob", "dblPct", "ovBlob", "ovPct"]) T.worst[k] = Math.max(T.worst[k], r[k]);
     T.sum.gapPct += r.gapPct; T.sum.dblPct += r.dblPct;
     // stability: raise one head's reach in 0.5 ft steps; its zone must not shrink and
     // nothing may start failing
@@ -164,6 +212,7 @@ for (let t = 0; t < TRIALS; t++) {
 }
 for (const m of methods) {
   const T = tally[m];
+  if (OVERLAP > 0 && m === "raster") console.log(`(seam overlap ${OVERLAP} ft: worst share of the overlap band missed ${T.worst.ovPct.toFixed(2)}%, largest missed patch ${T.worst.ovBlob.toFixed(2)} sq ft)`);
   console.log(`${m}: ${TRIALS - T.fail}/${TRIALS} yards pass · mean uncovered ${(T.sum.gapPct / TRIALS).toFixed(3)}% (worst ${T.worst.gapPct.toFixed(2)}%) · worst dry spot ${T.worst.dryBlob.toFixed(2)} sq ft · worst spray-where-it-can't ${T.worst.spillBlob.toFixed(2)} sq ft · mean overlap ${(T.sum.dblPct / TRIALS).toFixed(2)}% · ${(T.ms / TRIALS).toFixed(0)} ms/yard`);
   if (T.fail) console.log("   failures:", JSON.stringify(T.why));
 }
