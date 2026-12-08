@@ -12,7 +12,7 @@
  */
 
 // Irrigreen spec: programmable throw 5-30 ft per head.
-const WS_VERSION = "0.26.0";
+const WS_VERSION = "0.26.1";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -240,8 +240,7 @@ const AL = {
     return true;
   },
   /* The area head h waters in an auto-layout: every point it can reach that no
-     neighbour has a better claim to. A neighbour's claim is the "power" bisector
-     (equal for equal reach; a head with longer reach claims more), and only counts
+     neighbour has a better claim to (see below). A neighbour's claim only counts
      where that neighbour can actually reach - so the far side of a garage corner
      goes to whichever head can see it, rather than to nobody. Rays are cast every
      degree and exactly at every corner of the yard and obstacles, so corners are
@@ -264,23 +263,27 @@ const AL = {
       let r = R;
       if (boundary && boundary.length >= 3) r = Math.min(r, AL.reachIn(boundary, h.x, h.y, dx, dy, 3));
       if (obstacles) for (const ob of obstacles) { if (ob.length >= 3) r = Math.min(r, AL.rayToPoly(h.x, h.y, dx, dy, ob)); }
-      // walk out along the ray; stop where a neighbour that can water the spot has the
-      // better claim to it (coarse steps, then narrowed down to a few cm)
+      // A spot belongs to the head that reaches it most comfortably: the smallest
+      // distance-to-reach ratio among heads that can water it. Equal reach gives the
+      // halfway line; a longer-throwing head claims more, but every head always keeps
+      // the ground around itself. The shape keeps the farthest spot this head owns on
+      // the ray (stored shapes have one distance per direction), so ground beyond a
+      // neighbour's patch isn't left dry.
       const others = heads.filter((j) => j.id !== h.id && Math.hypot(j.x - h.x, j.y - h.y) < R + (j.maxR || MAX_THROW_FT));
-      const lost = (t) => {
-        const px = h.x + dx * t, py = h.y + dy * t, ph = t * t - R * R;
+      const owns = (t) => {
+        const px = h.x + dx * t, py = h.y + dy * t, mine = t / R;
         for (const j of others) {
-          const pj = (px - j.x) ** 2 + (py - j.y) ** 2 - (j.maxR || MAX_THROW_FT) ** 2;
-          if (pj < ph - 1e-9 && AL.sees(j, px, py, obstacles)) return true;
+          const dj = Math.hypot(px - j.x, py - j.y) / (j.maxR || MAX_THROW_FT);
+          if (dj < mine - 1e-9 && AL.sees(j, px, py, obstacles)) return false;
         }
-        return false;
+        return true;
       };
       if (others.length && r > 0) {
-        let good = 0, t = 0.5;
-        while (t < r && !lost(t)) { good = t; t += 0.5; }
-        if (t < r) {
-          let bad = t;
-          while (bad - good > 0.05) { const m = (good + bad) / 2; if (lost(m)) bad = m; else good = m; }
+        let last = 0, step = 0.25;
+        for (let t = step; t <= r + 1e-9; t += step) if (owns(Math.min(t, r))) last = Math.min(t, r);
+        if (last < r) {
+          let good = last, bad = Math.min(last + step, r);
+          while (bad - good > 0.04) { const m = (good + bad) / 2; if (owns(m)) good = m; else bad = m; }
           r = good;
         }
       }
