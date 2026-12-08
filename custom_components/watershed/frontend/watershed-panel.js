@@ -1992,6 +1992,9 @@ class WatershedPanel extends HTMLElement {
       if (s.url) s.sources.push({ id: "custom", name: "Custom", url: s.url, key: s.key || "", maxNative: 19, attribution: "Custom imagery" });
     }
     if (!s.offsets || typeof s.offsets !== "object") s.offsets = {};
+    // Mapbox sources added in 0.25.0 used tiles that need a card on file; move them over.
+    for (const x of s.sources) if (/api\.mapbox\.com\/v4\/mapbox\.satellite\//.test(x.url || ""))
+      x.url = "https://api.mapbox.com/styles/v1/mapbox/satellite-v9/tiles/256/{z}/{x}/{y}?access_token={key}";
     return s;
   }
   _allSources() {
@@ -2125,7 +2128,7 @@ class WatershedPanel extends HTMLElement {
     const help = {
       arcgis: `Paste a tile service address, for example a state GIS office's orthoimagery "…/MapServer" link. Watershed reads its name, how far it zooms and its credit line.`,
       maptiler: `Free MapTiler account → API key. Uses MapTiler's satellite imagery.`,
-      mapbox: `Free Mapbox account → default public token (starts with pk.). Uses Mapbox Satellite.`,
+      mapbox: `Free Mapbox account → default public token (starts with pk.). Uses Mapbox's satellite style, which works without a payment method on file.`,
       xyz: `Any tile address with {z}, {x} and {y} (and {key} where a key goes).`,
     }[a.kind];
     const needKey = a.kind === "maptiler" || a.kind === "mapbox" || /\{key\}/.test(a.input);
@@ -2169,7 +2172,9 @@ class WatershedPanel extends HTMLElement {
   async _resolveSource() {
     const a = this._addSrc, s = a.s; a.msg = ""; a.ok = false;
     if (a.kind === "maptiler") { s.url = "https://api.maptiler.com/maps/satellite/256/{z}/{x}/{y}.jpg?key={key}"; s.maxNative = s.maxNative || 20; s.attribution = "© MapTiler © OpenStreetMap contributors"; s.name = s.name || "MapTiler satellite"; }
-    else if (a.kind === "mapbox") { s.url = "https://api.mapbox.com/v4/mapbox.satellite/{z}/{x}/{y}.jpg90?access_token={key}"; s.maxNative = s.maxNative || 22; s.attribution = "© Mapbox © OpenStreetMap contributors"; s.name = s.name || "Mapbox satellite"; }
+    // Mapbox's Static Tiles API (a satellite style): works on accounts without a payment
+    // method. Its Raster Tiles API (v4/mapbox.satellite) needs a card on file.
+    else if (a.kind === "mapbox") { s.url = "https://api.mapbox.com/styles/v1/mapbox/satellite-v9/tiles/256/{z}/{x}/{y}?access_token={key}"; s.maxNative = s.maxNative || 22; s.attribution = "© Mapbox © OpenStreetMap contributors"; s.name = s.name || "Mapbox satellite"; }
     else if (a.kind === "arcgis") {
       const base = a.input.replace(/\/(tile\/.*|WMTS.*|\?.*)$/i, "").replace(/\/+$/, "");
       if (!/^https:\/\/.+\/(MapServer|ImageServer)$/i.test(base)) { a.msg = "That doesn't look like an ArcGIS …/MapServer address."; return false; }
@@ -2213,7 +2218,7 @@ class WatershedPanel extends HTMLElement {
     let detail = "";
     try { const txt = await r.text(); try { detail = JSON.parse(txt).message || ""; } catch (e) { detail = txt.slice(0, 160); } } catch (e) { /* none */ }
     const hint = r.status === 401 ? "The key or token was refused. Copy it again from your account (for Mapbox, the default public token starting pk.)."
-      : r.status === 403 ? "The key works but isn't allowed from this address. If your token has URL restrictions, add your Home Assistant address, or use one without restrictions."
+      : r.status === 403 ? "The key works but isn't allowed here. If your token has URL restrictions, add your Home Assistant address. Some providers also need a payment method for this kind of tile (Mapbox's raster tiles do; Watershed's Mapbox option uses tiles that don't)."
       : r.status === 404 ? "There are no tiles at that address. Check it, or lower the sharpest zoom level."
       : r.status === 429 ? "The provider's free allowance is used up for now."
       : "The source refused the request.";
