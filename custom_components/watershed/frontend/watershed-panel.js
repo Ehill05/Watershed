@@ -14,7 +14,7 @@
 // Irrigreen: each head's zone shape is programmable (50 points, distances from ~5 ft
 // out); how far a head can throw is set by system pressure - about 25 ft at 40 PSI,
 // 30 at 60, 35 at 80 - and is the same for every head. MAX_THROW_FT is only a fallback.
-const WS_VERSION = "0.28.2";
+const WS_VERSION = "0.29.0";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -872,9 +872,15 @@ class WatershedPanel extends HTMLElement {
   set narrow(v) { this._narrow = !!v; this.toggleAttribute("narrow", this._narrow); }
   get narrow() { return !!this._narrow; }
   set hass(h) {
-    this._hass = h;
+    this._hass = h; this._applyTheme();
     if (!this._built) { this._built = true; this._keyFn = (e) => this._onKey(e); window.addEventListener("keydown", this._keyFn);
       if (!this._visFn) { this._visFn = () => { if (document.visibilityState === "hidden") this._flushSave(); }; document.addEventListener("visibilitychange", this._visFn); } this._build(); this._refresh(); this._loadMap(); this._timer = setInterval(() => this._refresh(), 10000); }
+  }
+  /* Light or dark: the Appearance setting, or Home Assistant's own mode. */
+  _applyTheme() {
+    const t = (this._map && this._map.settings && this._map.settings.theme) || "auto";
+    const dark = t === "auto" ? !(this._hass && this._hass.themes && this._hass.themes.darkMode === false) : t === "dark";
+    if (this.hasAttribute("light") === dark) this.toggleAttribute("light", !dark);
   }
   disconnectedCallback() { this._flushSave(); if (this._keyFn) { window.removeEventListener("keydown", this._keyFn); this._keyFn = null; this._built = false; } this._tickLive(false); if (this._timer) clearInterval(this._timer); if (this._lmap) { this._lmap.remove(); this._lmap = null; } }
 
@@ -910,6 +916,7 @@ class WatershedPanel extends HTMLElement {
     if (!m.satellite) m.satellite = def.satellite;
     m.settings = Object.assign({}, DEFAULT_SETTINGS, m.settings || {});
     m.settings.layers = Object.assign({}, DEFAULT_SETTINGS.layers, (m.settings && m.settings.layers) || {});
+    this._applyTheme();
     if (!Array.isArray(m.profiles)) m.profiles = [];
     if (!("activeProfile" in m)) m.activeProfile = null;
     // migrate away from any old feet-based schema (heads without lat)
@@ -983,9 +990,15 @@ class WatershedPanel extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <link rel="stylesheet" href="/watershed_panel/leaflet/leaflet.css">
       <style>
-        :host{--bg:#0E1318;--panel:#141c24;--card:#141c24;--card2:#111920;--well:#0f1720;--line:#263240;--line2:#1d2731;--ink:#E8EEF2;--sub:#8CA0AD;--faint:#7f919e;
-              --teal:#35D0A5;--green:#5fbf2f;--blue:#4FA8E8;--amber:#E0A33C;--pink:#ff7a9c;
-              --mon:#4FA8E8;--tue:#E0A33C;--wed:#B98CF0;--thu:#F07C82;--fri:#5ED4D8;--sat:#E9D45B;--sun:#E77FC3;
+        :host{--c1:#0e1318;--c2:#141c24;--c3:#111920;--c4:#0f1720;--c5:#263240;--c6:#1d2731;--c7:#e8eef2;--c8:#8ca0ad;--c9:#7f919e;--c10:#35d0a5;--c11:#5fbf2f;--c12:#4fa8e8;--c13:#e0a33c;--c14:#ff7a9c;--c15:#b98cf0;--c16:#f07c82;--c17:#5ed4d8;--c18:#e9d45b;--c19:#e77fc3;--c20:#13241c;--c21:#1d3a2c;--c22:#132a16;--c23:#1d5c43;--c24:#2a2214;--c25:#5a4520;--c26:#151d25;--c27:#2a1416;--c28:#5a2231;--c29:#9fd0ff;--c30:#122233;--c31:#24496b;--c32:#c9b6f5;--c33:#1c1830;--c34:#3d3466;--c35:#121b23;--c36:#2a3744;--c37:#33414f;--c38:#0f161c;--c39:#1f2c38;--c40:#1f6b4f;--c41:#13251d;--c42:#101820;--c43:#07140f;--c44:#20121a;--c45:#3d4c58;--c46:#23303b;--c47:#0b1015;--c48:#35506a;--c49:#1f2a34;--c50:#0b1218;--c51:#13221c;--c52:#2f6b57;--c53:#7cc2a6;--c54:#7a5a22;--c55:#17150f;--c56:#394a57;--c57:#1d2a33;--c58:#512;--c59:#f6a;--c60:#f2c879;--c61:#121a21;--c62:#1b242d;--c63:#123;--c64:#17402f;--c65:#2f8a63;--c66:#d8f5e8;--c67:#123a2b;--c68:#2b3640;--c69:#d6f5ec;--c70:#0b6b52;--c71:#fff5;--c72:#1a2733;--c73:#0b1013;--c74:#1b222a;--c75:#ffb3c1;--c76:#3a1c22;--c77:#111c24;--c78:#2f5a44;--c79:#17261f;--c80:#cfe9dc;--c81:#5b6670;--c82:#888;--c83:#16251a;}
+        :host{--held:#9fd0ff;--skipc:#c9b6f5;--err:#f6a;--track:#1f2a34;}
+        :host([light]){--held:#1765a8;--skipc:#6a3fb0;--err:#c2185b;--track:#d5dee6;}
+        /* a colour picked at run time (a tier's colour, a rule's state): as is on dark, darkened toward the text colour on light */
+        .dyn{color:var(--dyn);} :host([light]) .dyn{color:color-mix(in srgb, var(--dyn) 40%, var(--ink));}
+        :host([light]){--c1:#eef2f5;--c2:#ffffff;--c3:#f6f8fa;--c4:#f3f6f9;--c5:#c9d3df;--c6:#d5dee6;--c7:#162027;--c8:#516572;--c9:#53636e;--c10:#196c55;--c11:#366d1b;--c12:#15649e;--c13:#835a15;--c14:#c60033;--c15:#7f2de4;--c16:#c2161f;--c17:#1b6b6e;--c18:#6e600f;--c19:#b1217f;--c20:#e0efe8;--c21:#cee6da;--c22:#dceede;--c23:#badecf;--c24:#eee7db;--c25:#ddd0b9;--c26:#e0e6ed;--c27:#eedbdd;--c28:#ddb8c2;--c29:#0061be;--c30:#d7e1ec;--c31:#adc3d7;--c32:#5a2dc0;--c33:#dad6eb;--c34:#b0a8d3;--c35:#e1e9f0;--c36:#c5d0db;--c37:#bcc8d4;--c38:#e7edf2;--c39:#cfdae5;--c40:#b0d9ca;--c41:#e0efe8;--c42:#e4ebf1;--c43:#f0f8f4;--c44:#f0e4eb;--c45:#b4c1cb;--c46:#cdd8e1;--c47:#edf1f6;--c48:#a5bcd2;--c49:#d3dce5;--c50:#ebf1f5;--c51:#e2efea;--c52:#a7d4c5;--c53:#336d56;--c54:#d4c3a5;--c55:#f2f1eb;--c56:#b5c3cf;--c57:#d4dfe6;--c58:#e3c4cc;--c59:#c20056;--c60:#835a0d;--c61:#e3eaf0;--c62:#d9e0e8;--c63:#d8e2ec;--c64:#cde7dc;--c65:#266f50;--c66:#1d6f4a;--c67:#d3eae2;--c68:#c9d2da;--c69:#1b6f56;--c70:#bbded5;--c71:#1f1f1f55;--c72:#d4dfe9;--c73:#e9eef2;--c74:#dbe1e8;--c75:#c70025;--c76:#e7ced3;--c77:#e1eaf0;--c78:#b2d7c4;--c79:#dfebe6;--c80:#163023;--c81:#59636d;--c82:#626262;--c83:#e0ece3;}
+        :host{--bg:var(--c1);--panel:var(--c2);--card:var(--c2);--card2:var(--c3);--well:var(--c4);--line:var(--c5);--line2:var(--c6);--ink:var(--c7);--sub:var(--c8);--faint:var(--c9);
+              --teal:var(--c10);--green:var(--c11);--blue:var(--c12);--amber:var(--c13);--pink:var(--c14);
+              --mon:var(--c12);--tue:var(--c13);--wed:var(--c15);--thu:var(--c16);--fri:var(--c17);--sat:var(--c18);--sun:var(--c19);
               display:block;min-height:100vh;min-height:100dvh;box-sizing:border-box;isolation:isolate;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif;}
         /* One width and one left edge on every tab: title, tabs and page all line up,
            and nothing changes width when you switch tabs. */
@@ -1002,51 +1015,53 @@ class WatershedPanel extends HTMLElement {
         :host([narrow]) .hamenu{display:inline-flex;}
         .hamenu:hover{background:rgba(255,255,255,.06);}
         header .sp{flex:1;} header .brk{display:none;}
-        nav{display:flex;gap:2px;border-bottom:1px solid var(--line);margin:6px 0 20px;overflow-x:auto;scrollbar-width:none;}
+        nav{display:flex;gap:2px;border-bottom:1px solid var(--line);margin:6px 0 20px;overflow-x:auto;scrollbar-width:none;flex:1;min-width:0;}
+        .navwrap{display:flex;align-items:flex-start;position:relative;} .navarr{display:none;flex:none;background:transparent;border:0;color:var(--ink);font-size:24px;line-height:1;width:32px;min-height:40px;cursor:pointer;margin-top:6px;}
+        .navwrap.less .navarr.l,.navwrap.more .navarr.r{display:block;} .navarr.r{background:linear-gradient(90deg,transparent,var(--bg) 40%);} .navarr.l{background:linear-gradient(270deg,transparent,var(--bg) 40%);} .navwrap.more nav{-webkit-mask-image:none;mask-image:none;}
         nav button{background:none;border:0;color:var(--sub);padding:10px 14px;font-size:14px;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap;font-family:inherit;}
         nav button:first-child{padding-left:2px;}
         nav button.on{color:var(--ink);border-bottom-color:var(--teal);font-weight:600;}
         /* status pills: fixed min-width so a change of state never resizes the row */
         .xchip{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:4px 11px;border-radius:999px;font-size:12px;font-weight:700;border:1px solid;white-space:nowrap;box-sizing:border-box;}
         .xchip.state{min-width:104px;}
-        .c-idle{color:var(--teal);background:#13241c;border-color:#1d3a2c;} .c-live{color:var(--green);background:#132a16;border-color:#1d5c43;}
-        .c-tier{color:var(--amber);background:#2a2214;border-color:#5a4520;cursor:pointer;} .c-off{color:var(--sub);background:#151d25;border-color:var(--line);}
-        .c-err{color:var(--pink);background:#2a1416;border-color:#5a2231;}
-        .c-hold{color:#9fd0ff;background:#122233;border-color:#24496b;cursor:pointer;} .c-skip{color:#c9b6f5;background:#1c1830;border-color:#3d3466;}
+        .c-idle{color:var(--teal);background:var(--c20);border-color:var(--c21);} .c-live{color:var(--green);background:var(--c22);border-color:var(--c23);}
+        .c-tier{color:var(--amber);background:var(--c24);border-color:var(--c25);cursor:pointer;} .c-off{color:var(--sub);background:var(--c26);border-color:var(--line);}
+        .c-err{color:var(--pink);background:var(--c27);border-color:var(--c28);}
+        .c-hold{color:var(--c29);background:var(--c30);border-color:var(--c31);cursor:pointer;} .c-skip{color:var(--c32);background:var(--c33);border-color:var(--c34);}
         /* conditions */
         .cnow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;}
         .csec{margin-top:14px;} .sech{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:4px;}
         .sech .ent{font-size:12px;color:var(--sub);margin-top:2px;} .sech .ent b{color:var(--ink);font-weight:600;}
-        .rule{display:grid;grid-template-columns:6px minmax(0,1fr) auto auto auto;gap:14px;align-items:center;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card2,#121b23);margin-top:8px;}
-        .rule .bar{align-self:stretch;min-height:40px;border-radius:3px;background:#2a3744;} .rule.active .bar{background:var(--k);} .rule.off{opacity:.5;}
+        .rule{display:grid;grid-template-columns:6px minmax(0,1fr) auto auto auto;gap:14px;align-items:center;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card2,var(--c35));margin-top:8px;}
+        .rule .bar{align-self:stretch;min-height:40px;border-radius:3px;background:var(--c36);} .rule.active .bar{background:var(--k);} .rule.off{opacity:.5;}
         .rule .nm{font-weight:700;font-size:13.5px;} .rule .sent{font-size:12.5px;color:var(--sub);margin-top:3px;line-height:1.5;} .rule .sent b{color:var(--ink);font-weight:600;}
         .rule .live{font-size:12px;white-space:nowrap;text-align:right;min-width:110px;} .rule .live small{display:block;color:var(--faint);font-size:11px;margin-top:2px;}
         .xseg.mini button{padding:5px 10px;font-size:12px;min-height:28px;}
-        .cadd{width:100%;border:1px dashed #33414f;border-radius:12px;padding:14px;margin-top:8px;display:flex;align-items:center;gap:10px;color:var(--sub);font-size:13px;background:none;cursor:pointer;font-family:inherit;text-align:left;} .cadd b{color:var(--teal);}
+        .cadd{width:100%;border:1px dashed var(--c37);border-radius:12px;padding:14px;margin-top:8px;display:flex;align-items:center;gap:10px;color:var(--sub);font-size:13px;background:none;cursor:pointer;font-family:inherit;text-align:left;} .cadd b{color:var(--teal);}
         .future{font-size:12px;color:var(--faint);margin-top:8px;padding-left:2px;}
         .modal .lbl{display:block;font-size:12px;color:var(--sub);font-weight:600;margin:16px 0 6px;}
-        .modal .ent{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:9px 12px;background:var(--well,#0f161c);}
-        .modal .t{font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:#1f2c38;color:var(--sub);min-width:58px;text-align:center;}
+        .modal .ent{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:9px 12px;background:var(--well,var(--c38));}
+        .modal .t{font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:var(--c39);color:var(--sub);min-width:58px;text-align:center;}
         .sentence{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13.5px;}
         .sentence .in{display:inline-flex;align-items:center;gap:4px;font-variant-numeric:tabular-nums;color:var(--sub);}
         .zchips{display:inline-flex;gap:6px;flex-wrap:wrap;} .zchips button{border:1px solid var(--line);border-radius:999px;padding:5px 11px;font-size:12px;color:var(--sub);background:none;cursor:pointer;font-family:inherit;}
-        .zchips button.on{border-color:#1f6b4f;background:#13251d;color:var(--teal);font-weight:600;}
-        .cprev{margin-top:14px;border-radius:12px;padding:12px 14px;background:#1c1830;border:1px solid #3d3466;font-size:13px;} .cprev b{color:#c9b6f5;}
+        .zchips button.on{border-color:var(--c40);background:var(--c41);color:var(--teal);font-weight:600;}
+        .cprev{margin-top:14px;border-radius:12px;padding:12px 14px;background:var(--c33);border:1px solid var(--c34);font-size:13px;} .cprev b{color:var(--c32);}
         .row2{display:grid;grid-template-columns:1fr 1fr;gap:16px;}
         .modal .search{width:100%;box-sizing:border-box;margin-top:14px;}
         .modal .cols{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:18px;margin-top:14px;}
         .modal .list{border:1px solid var(--line);border-radius:12px;overflow:auto;max-height:420px;}
         .modal .it{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 12px;border-top:1px solid var(--line);font-size:13px;cursor:pointer;}
-        .modal .it:first-child{border-top:0;} .modal .it.on{background:#13251d;box-shadow:inset 3px 0 0 var(--teal);}
+        .modal .it:first-child{border-top:0;} .modal .it.on{background:var(--c41);box-shadow:inset 3px 0 0 var(--teal);}
         .modal .it .id{display:block;font-size:11px;color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .modal .val{font-variant-numeric:tabular-nums;color:var(--sub);white-space:nowrap;}
         .modal .fit{padding-left:18px;margin:8px 0 0;} .modal .fit li{margin:6px 0;font-size:13px;}
-        .xbtn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--line);background:#101820;color:var(--ink);border-radius:10px;padding:9px 16px;font-size:13px;font-weight:600;white-space:nowrap;cursor:pointer;font-family:inherit;box-sizing:border-box;}
+        .xbtn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--line);background:var(--c42);color:var(--ink);border-radius:10px;padding:9px 16px;font-size:13px;font-weight:600;white-space:nowrap;cursor:pointer;font-family:inherit;box-sizing:border-box;}
         .xbtn:disabled{opacity:.4;cursor:default;}
-        .xbtn.run{border-color:#1f6b4f;color:var(--teal);background:#13251d;} .xbtn.go{border-color:#1f6b4f;color:#07140f;background:var(--teal);}
-        .xbtn.stop{border-color:#5a2231;color:var(--pink);background:#20121a;} .xbtn.ghost{background:none;} .xbtn.sm{padding:6px 11px;font-size:12px;}
+        .xbtn.run{border-color:var(--c40);color:var(--teal);background:var(--c41);} .xbtn.go{border-color:var(--c40);color:var(--c43);background:var(--teal);}
+        .xbtn.stop{border-color:var(--c28);color:var(--pink);background:var(--c44);} .xbtn.ghost{background:none;} .xbtn.sm{padding:6px 11px;font-size:12px;}
         .xseg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;}
         .xseg button{background:none;border:0;padding:7px 14px;font-size:13px;color:var(--sub);cursor:pointer;font-family:inherit;}
-        .xseg button.on{background:#1f2c38;color:var(--ink);font-weight:600;}
+        .xseg button.on{background:var(--c39);color:var(--ink);font-weight:600;}
         .num,.big,time{font-variant-numeric:tabular-nums;}
         .sub{color:var(--sub);font-size:12px;}
         .ph{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:16px;flex-wrap:wrap;}
@@ -1059,42 +1074,42 @@ class WatershedPanel extends HTMLElement {
         .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;} @media (max-width:860px){.grid2{grid-template-columns:minmax(0,1fr);}}
         .well{background:var(--well);border:1px solid var(--line);border-radius:12px;padding:12px;}
         .days{display:inline-flex;gap:3px;}
-        .days i{width:17px;height:17px;border-radius:5px;font-size:9px;font-weight:800;font-style:normal;display:inline-flex;align-items:center;justify-content:center;color:#3d4c58;border:1px solid #23303b;box-sizing:border-box;}
-        .days i.y{color:#0b1015;border-color:transparent;}
+        .days i{width:17px;height:17px;border-radius:5px;font-size:9px;font-weight:800;font-style:normal;display:inline-flex;align-items:center;justify-content:center;color:var(--c45);border:1px solid var(--c46);box-sizing:border-box;}
+        .days i.y{color:var(--c47);border-color:transparent;}
         .days i.y.mo{background:var(--mon);}.days i.y.tu{background:var(--tue);}.days i.y.we{background:var(--wed);}.days i.y.th{background:var(--thu);}.days i.y.fr{background:var(--fri);}.days i.y.sa{background:var(--sat);}.days i.y.su{background:var(--sun);}
         .tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;} @media (max-width:900px){.tiles{grid-template-columns:1fr;}}
         .tile{position:relative;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;display:flex;gap:18px;align-items:center;min-height:204px;box-sizing:border-box;cursor:pointer;}
-        .tile:hover{border-color:#35506a;} .tile.running{border-color:#1d5c43;box-shadow:0 0 0 1px #1d5c43 inset;}
+        .tile:hover{border-color:var(--c48);} .tile.running{border-color:var(--c23);box-shadow:0 0 0 1px var(--c23) inset;}
         .tile > .days{position:absolute;top:14px;right:14px;}
         .tile .art{flex:none;width:170px;height:170px;}
         .tbody{flex:1;min-width:0;align-self:stretch;display:flex;flex-direction:column;justify-content:center;padding-top:10px;}
         .tbody .act{margin-top:auto;padding-top:12px;display:flex;gap:8px;}
         .zname{font-size:16px;font-weight:700;} .meta{font-size:12px;color:var(--sub);margin-top:3px;line-height:1.5;}
         .big{font-size:26px;font-weight:700;letter-spacing:-.5px;} .big small{font-size:13px;color:var(--sub);font-weight:500;}
-        .passes{display:flex;gap:5px;margin-top:8px;} .passes i{width:22px;height:6px;border-radius:3px;background:#1f2a34;}
-        .passes i.done{background:var(--green);} .passes i.cur{background:linear-gradient(90deg,var(--green) var(--f),#1f2a34 var(--f));}
+        .passes{display:flex;gap:5px;margin-top:8px;} .passes i{width:22px;height:6px;border-radius:3px;background:var(--c49);}
+        .passes i.done{background:var(--green);} .passes i.cur{background:linear-gradient(90deg,var(--green) var(--f),var(--c49) var(--f));}
         .xbar{height:8px;border-radius:999px;background:var(--well);border:1px solid var(--line);overflow:hidden;} .xbar i{display:block;height:100%;background:var(--green);}
         .modal{position:fixed;inset:0;background:#05080bcc;display:flex;align-items:center;justify-content:center;z-index:2000;padding:20px;}
         .sheet{width:min(780px,100%);max-height:calc(100vh - 40px);overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:20px;padding:24px;box-shadow:0 30px 80px #000a;box-sizing:border-box;}
         .pc{flex:1;border:1px solid var(--line);border-radius:12px;padding:12px;text-align:center;cursor:pointer;background:none;color:var(--ink);font-family:inherit;}
-        .pc.on{border-color:#1f6b4f;background:#13251d;} .pc b{display:block;font-size:22px;} .pc span{font-size:12px;color:var(--sub);} .pc.on span{color:var(--teal);}
+        .pc.on{border-color:var(--c40);background:var(--c41);} .pc b{display:block;font-size:22px;} .pc span{font-size:12px;color:var(--sub);} .pc.on span{color:var(--teal);}
         .xkv{display:flex;justify-content:space-between;gap:12px;font-size:13px;padding:7px 0;border-top:1px solid var(--line2);} .xkv:first-child{border-top:0;} .xkv > span:first-child{color:var(--sub);white-space:nowrap;}
         .ok{color:var(--green);} .bad{color:var(--amber);}
-        .tl{position:relative;height:30px;background:#0b1218;border:1px solid var(--line);border-radius:8px;margin-top:10px;}
+        .tl{position:relative;height:30px;background:var(--c50);border:1px solid var(--line);border-radius:8px;margin-top:10px;}
         .tl.tall{height:70px;border-radius:10px;}
-        .tl .win{position:absolute;top:0;bottom:0;background:#13221c;border-left:1px dashed #2f6b57;border-right:1px dashed #2f6b57;}
-        .tl .win span{position:absolute;top:4px;left:6px;font-size:11px;color:#7cc2a6;white-space:nowrap;}
+        .tl .win{position:absolute;top:0;bottom:0;background:var(--c51);border-left:1px dashed var(--c52);border-right:1px dashed var(--c52);}
+        .tl .win span{position:absolute;top:4px;left:6px;font-size:11px;color:var(--c53);white-space:nowrap;}
         .tl .blk{position:absolute;top:6px;bottom:6px;background:var(--teal);border-radius:5px;}
-        .tl .run{position:absolute;height:22px;bottom:10px;border-radius:5px;color:#0b1015;font-size:10px;font-weight:700;padding:4px 6px;overflow:hidden;white-space:nowrap;box-sizing:border-box;}
+        .tl .run{position:absolute;height:22px;bottom:10px;border-radius:5px;color:var(--c47);font-size:10px;font-weight:700;padding:4px 6px;overflow:hidden;white-space:nowrap;box-sizing:border-box;}
         .tl .now{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink);}
         .ax{position:relative;height:16px;font-size:11px;color:var(--faint);margin-top:4px;} .ax span{position:absolute;transform:translateX(-50%);white-space:nowrap;}
         .week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px;margin-top:14px;}
         .day{border:1px solid var(--line);border-radius:12px;padding:10px;height:230px;display:flex;flex-direction:column;box-sizing:border-box;}
-        .day.off{opacity:.45;} .day.today{border-color:#1f6b4f;box-shadow:0 0 0 1px #1f6b4f inset;}
+        .day.off{opacity:.45;} .day.today{border-color:var(--c40);box-shadow:0 0 0 1px var(--c40) inset;}
         .dname{font-size:12px;color:var(--sub);text-align:center;} .dnum{font-size:18px;font-weight:700;text-align:center;margin:2px 0 8px;}
         .day:not(.off) .dnum{color:var(--dc);}
         .stack{flex:1;display:flex;flex-direction:column;justify-content:flex-end;gap:4px;min-height:0;overflow:hidden;} .off .stack{justify-content:center;}
-        .zbar{border-radius:5px;background:var(--dc);color:#07140f;font-size:10px;font-weight:700;padding:2px 5px;white-space:nowrap;overflow:hidden;flex:none;}
+        .zbar{border-radius:5px;background:var(--dc);color:var(--c43);font-size:10px;font-weight:700;padding:2px 5px;white-space:nowrap;overflow:hidden;flex:none;}
         .dpill{font-size:11px;color:var(--sub);text-align:center;margin-top:6px;} .noh{color:var(--sub);font-size:11px;text-align:center;}
         .zl{display:grid;grid-template-columns:minmax(0,1fr) 110px 110px 100px;gap:10px;align-items:center;font-size:13px;padding:9px 0;border-top:1px solid var(--line2);}
         .zl.h{color:var(--sub);font-size:11px;font-weight:600;border-top:0;}
@@ -1103,10 +1118,10 @@ class WatershedPanel extends HTMLElement {
         .opt{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 0;border-top:1px solid var(--line2);flex-wrap:wrap;}
         .opt:first-of-type{border-top:0;} .opt b{font-size:13px;display:block;} .opt .sub{font-size:12px;margin-top:2px;}
         .tier{border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;align-items:center;gap:14px;margin-top:10px;background:var(--card2);cursor:pointer;}
-        .tier:hover{border-color:#35506a;} .tier.on{border-color:var(--tc,#7a5a22);box-shadow:0 0 0 1px var(--tc,#7a5a22) inset;background:#17150f;}
-        .tier .sw{width:10px;align-self:stretch;border-radius:5px;background:var(--tc,#394a57);flex:none;}
+        .tier:hover{border-color:var(--c48);} .tier.on{border-color:var(--tc,var(--c54));box-shadow:0 0 0 1px var(--tc,var(--c54)) inset;background:var(--c55);}
+        .tier .sw{width:10px;align-self:stretch;border-radius:5px;background:var(--tc,var(--c56));flex:none;}
         .tname{font-weight:700;font-size:14px;} .trule{font-size:12px;color:var(--sub);margin:2px 0 8px;}
-        .clock{position:relative;height:8px;border-radius:4px;background:#1f2a34;width:150px;} .clock b{position:absolute;top:0;bottom:0;background:var(--teal);border-radius:4px;}
+        .clock{position:relative;height:8px;border-radius:4px;background:var(--c49);width:150px;} .clock b{position:absolute;top:0;bottom:0;background:var(--teal);border-radius:4px;}
         .cax{display:flex;justify-content:space-between;width:150px;font-size:10.5px;color:var(--faint);margin-top:3px;}
         .wk{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin-top:12px;height:140px;} .wk > div{display:flex;flex-direction:column;}
         .wk .col{flex:1;display:flex;flex-direction:column;justify-content:flex-end;gap:3px;} .wk .seg2{border-radius:4px;background:var(--dc);}
@@ -1114,97 +1129,109 @@ class WatershedPanel extends HTMLElement {
         .wlist{display:flex;flex-direction:column;gap:6px;} .wrow{display:flex;gap:6px;align-items:center;}
         .wrow input[type=time]{width:120px;}
         .profgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;}
-        .prof{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;} .prof.on{border-color:#1f6b4f;box-shadow:0 0 0 1px #1f6b4f inset;}
+        .prof{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;} .prof.on{border-color:var(--c40);box-shadow:0 0 0 1px var(--c40) inset;}
         .thumbs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:12px 0;} .thumbs > div{background:var(--well);border-radius:8px;aspect-ratio:1;display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--faint);}
         .thumbs svg{width:100%;height:100%;}
         .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px;}
         .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;}
         .card h3{margin:0 0 4px;font-size:14px;} .card .sub{color:var(--sub);font-size:12px;}
-        .card.click{cursor:pointer;} .card.click:hover{border-color:#35506a;}
-        .zrow{display:flex;align-items:center;gap:10px;} .dot{width:9px;height:9px;border-radius:50%;background:#394a57;flex:none;} .dot.on{background:var(--green);}
+        .card.click{cursor:pointer;} .card.click:hover{border-color:var(--c48);}
+        .zrow{display:flex;align-items:center;gap:10px;} .dot{width:9px;height:9px;border-radius:50%;background:var(--c56);flex:none;} .dot.on{background:var(--green);}
         .kv{display:flex;justify-content:space-between;font-size:13px;padding:3px 0;gap:10px;} .kv span:last-child{color:var(--sub);text-align:right;}
         .tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:999px;border:1px solid var(--line);color:var(--sub);margin:4px 4px 0 0;}
-        .tag.on{color:var(--amber);border-color:#5a4520;}
+        .tag.on{color:var(--amber);border-color:var(--c25);}
         .revs{display:flex;gap:3px;margin-top:6px;} .revs b{font-size:10px;color:var(--sub);width:16px;text-align:center;}
-        .revbar{height:18px;border-radius:3px;background:#1d2a33;display:flex;align-items:flex-end;} .revbar i{display:block;width:100%;background:var(--teal);border-radius:3px;}
+        .revbar{height:18px;border-radius:3px;background:var(--c57);display:flex;align-items:flex-end;} .revbar i{display:block;width:100%;background:var(--teal);border-radius:3px;}
         table{width:100%;border-collapse:collapse;font-size:13px;} th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);} th{color:var(--sub);font-weight:600;}
-        .muted{color:var(--sub);} .note{color:var(--sub);font-size:12px;margin-top:10px;} .err{background:#2a1416;border:1px solid #512;color:#f6a;padding:10px 12px;border-radius:10px;font-size:13px;}
-        .warn{background:#2a2214;border:1px solid #5a4520;color:#f2c879;padding:8px 12px;border-radius:10px;font-size:13px;margin-bottom:10px;}
+        .muted{color:var(--sub);} .note{color:var(--sub);font-size:12px;margin-top:10px;} .err{background:var(--c27);border:1px solid var(--c58);color:var(--c59);padding:10px 12px;border-radius:10px;font-size:13px;}
+        .warn{background:var(--c24);border:1px solid var(--c25);color:var(--c60);padding:8px 12px;border-radius:10px;font-size:13px;margin-bottom:10px;}
         .tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;}
-        .tools.sub{padding:8px 10px;background:#121a21;border:1px solid var(--line);border-radius:10px;}
-        button.b,.tools button{background:#1b242d;border:1px solid var(--line);color:var(--ink);padding:6px 11px;border-radius:8px;font-size:13px;cursor:pointer;}
-        .tools button.on{background:#123;border-color:var(--teal);color:var(--teal);}
+        .tools.sub{padding:8px 10px;background:var(--c61);border:1px solid var(--line);border-radius:10px;}
+        button.b,.tools button{background:var(--c62);border:1px solid var(--line);color:var(--ink);padding:6px 11px;border-radius:8px;font-size:13px;cursor:pointer;}
+        .tools button.on{background:var(--c63);border-color:var(--teal);color:var(--teal);} .tools button.prim:not(:disabled){background:var(--c64);border-color:var(--c65);color:var(--c66);font-weight:600;}
         .tools button:disabled{opacity:.45;cursor:default;}
         .seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden;}
         .seg button{border:0 !important;border-radius:0 !important;border-right:1px solid var(--line) !important;}
         .seg button:last-child{border-right:0 !important;}
-        .tools .spacer{flex:1;} select,input{background:#1b242d;border:1px solid var(--line);color:var(--ink);padding:6px 8px;border-radius:8px;font-size:13px;}
+        .tools .spacer{flex:1;} select,input{background:var(--c62);border:1px solid var(--line);color:var(--ink);padding:6px 8px;border-radius:8px;font-size:13px;}
         .lbl{color:var(--sub);font-size:12px;}
-        .save{background:#123a2b !important;border-color:#1d5c43 !important;color:var(--teal) !important;}
-        .save.bad{background:#2a1416 !important;border-color:#5a2231 !important;color:var(--pink) !important;}
+        .save{background:var(--c67) !important;border-color:var(--c23) !important;color:var(--teal) !important;}
+        .save.bad{background:var(--c27) !important;border-color:var(--c28) !important;color:var(--pink) !important;}
         .layers{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;margin:0 0 8px;font-size:12px;color:var(--sub);}
         .layers .grp{display:inline-flex;flex-wrap:nowrap;gap:6px;align-items:center;}
-        .ws-ctl a{display:flex !important;align-items:center;justify-content:center;color:#2b3640;}
-        .ws-ctl a.on{background:#d6f5ec;color:#0b6b52;}
+        .ws-ctl a{display:flex !important;align-items:center;justify-content:center;color:var(--c68);}
+        .ws-ctl a.on{background:var(--c69);color:var(--c70);}
         .ws-mnote{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:800;background:#0E1318e6;color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:5px 12px;font-size:12px;pointer-events:none;white-space:nowrap;}
-        .ws-mtip{background:#0E1318;color:#fff;border:1px solid #fff5;font:600 12px Inter,Roboto,sans-serif;box-shadow:none;}
+        .ws-mtip{background:var(--c1);color:#fff;border:1px solid var(--c71);font:600 12px Inter,Roboto,sans-serif;box-shadow:none;}
         .ws-mtip span{font-weight:400;color:var(--sub);} .ws-mtip::before{display:none;}
-        .afrep{background:#121a21;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0 0 8px;font-size:13px;display:flex;gap:12px;align-items:center;}
+        .afrep{background:var(--c61);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0 0 8px;font-size:13px;display:flex;gap:12px;align-items:center;}
         .afrep .st{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;flex:1;min-width:0;} .afrep .act{display:flex;gap:6px;flex:none;}
         .tgrid{display:grid;grid-template-columns:max-content 84px max-content;gap:8px 10px;align-items:center;margin:10px 0;font-size:13px;} .tout{font-size:13px;} .tgrid .chk{margin:0;} .tgrid input[type=number]{width:100%;box-sizing:border-box;}
-        .afrep b{color:var(--ink);} .afrep .sw{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px;} .afrep .m{color:var(--sub);} .afrep .bad{color:#f2c879;}
-        .chip{font-size:12px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:#121a21;color:var(--sub);cursor:pointer;}
-        .chip.on{color:var(--ink);border-color:#35506a;background:#1a2733;}
+        .afrep b{color:var(--ink);} .afrep .sw{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px;} .afrep .m{color:var(--sub);} .afrep .bad{color:var(--c60);}
+        .chip{font-size:12px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--c61);color:var(--sub);cursor:pointer;}
+        .chip.on{color:var(--ink);border-color:var(--c48);background:var(--c72);}
         .hint{color:var(--sub);font-size:12px;margin:6px 0;}
         .status{display:flex;flex-wrap:wrap;gap:18px;font-size:13px;margin:0 0 10px;color:var(--sub);} .status b{color:var(--ink);font-weight:600;}
-        #lmap{width:100%;height:clamp(460px, calc(100vh - 300px), 1600px);border:1px solid var(--line);border-radius:12px;background:#0b1013;box-sizing:border-box;}
-        .hd{width:22px;height:22px;border-radius:50%;background:var(--amber);color:#1b222a;font:700 12px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid #1b222a;box-shadow:0 0 0 1px #0007;}
+        #lmap{width:100%;height:clamp(460px, calc(100vh - 300px), 1600px);border:1px solid var(--line);border-radius:12px;background:var(--c73);box-sizing:border-box;}
+        .hd{width:22px;height:22px;border-radius:50%;background:var(--amber);color:var(--c74);font:700 12px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid var(--c74);box-shadow:0 0 0 1px #0007;}
         .hd.sel{border-color:var(--teal);box-shadow:0 0 0 2px var(--teal);}
         /* Our tiles overlap by 1px (see _makeTiles), so they must blend normally: Leaflet's
            default "plus-lighter" adds overlapping pixels together and draws bright lines. */
         .leaflet-container .leaflet-imagery-pane img.leaflet-tile,.leaflet-container .leaflet-imagery2-pane img.leaflet-tile{mix-blend-mode:normal;}
-        .tilenote{position:absolute;left:50%;top:12px;transform:translateX(-50%);z-index:1000;max-width:min(520px,80%);background:#2a1416;color:#ffb3c1;border:1px solid #5a2231;border-radius:10px;padding:9px 12px;font-size:13px;line-height:1.4;}
-        .hd.loc{box-shadow:0 0 0 3px #0b1013,0 0 0 5px #e8eef2;}
+        .tilenote{position:absolute;left:50%;top:12px;transform:translateX(-50%);z-index:1000;max-width:min(520px,80%);background:var(--c27);color:var(--c75);border:1px solid var(--c28);border-radius:10px;padding:8px 6px 8px 12px;font-size:13px;line-height:1.4;display:flex;gap:6px;align-items:flex-start;}
+        .tilenote button{flex:none;background:none;border:0;color:var(--c75);font-size:20px;line-height:1;min-width:32px;min-height:32px;cursor:pointer;border-radius:8px;} .tilenote button:hover{background:var(--c76);}
+        .layers .ltog{display:none;}
+        .ws-cross{display:none;position:absolute;left:50%;top:50%;width:28px;height:28px;margin:-14px 0 0 -14px;z-index:650;pointer-events:none;
+          background:linear-gradient(#fff,#fff) center/2px 100% no-repeat,linear-gradient(#fff,#fff) center/100% 2px no-repeat;filter:drop-shadow(0 0 2px #000);}
+        .leaflet-container:focus-visible .ws-cross{display:block;}
+        [role=dialog]:focus{outline:none;}
+        .tbhelp{background:var(--c77);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:4px 0 8px;font-size:13px;line-height:1.5;color:var(--sub);}
+        .tbhelp dl{margin:0;display:grid;gap:4px;} .tbhelp dt{display:inline;font-weight:700;color:var(--ink);} .tbhelp dt::after{content:": ";} .tbhelp dd{display:inline;margin:0;}
+        .card.start{margin-bottom:14px;border-color:var(--c78);} .card.start ol{margin:8px 0 6px;padding-left:20px;line-height:1.7;font-size:14px;} .card.start .xbtn{margin-top:10px;}
+        .savebar{position:sticky;bottom:12px;z-index:5;display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:14px;background:var(--c79);border:1px solid var(--c78);border-radius:12px;padding:10px 14px;font-size:14px;color:var(--c80);box-shadow:0 6px 18px rgba(0,0,0,.35);} .savebar[hidden]{display:none;}
+        .hd.loc{box-shadow:0 0 0 3px var(--c73),0 0 0 5px var(--c7);}
         .srcrow{display:flex;align-items:center;gap:10px;padding:7px 0;border-top:1px solid var(--line2);font-size:13px;} .srcrow:first-child{border-top:0;}
         .alignbox{position:absolute;right:12px;top:12px;z-index:1000;width:236px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;font-size:13px;box-shadow:0 8px 24px #0008;}
         .apad{display:grid;grid-template-columns:repeat(3,40px);gap:4px;justify-content:center;align-items:center;}
         .apad button{height:34px;border-radius:8px;border:1px solid var(--line);background:var(--card2);color:var(--ink);cursor:pointer;font-size:14px;}
         .aligning{cursor:move !important;} .aligning .leaflet-interactive{pointer-events:none;}
-        .refpt{width:20px;height:20px;border-radius:5px;background:#e8eef2;color:#0b1013;font:700 11px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid #0b1013;box-shadow:0 0 0 1px #0007;}
+        .refpt{width:20px;height:20px;border-radius:5px;background:var(--c7);color:var(--c73);font:700 11px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid var(--c73);box-shadow:0 0 0 1px #0007;}
         .refpt.sm{display:inline-flex;width:22px;height:22px;flex:none;}
         .lgrid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:22px;margin-top:16px;}
         .lrow{display:flex;align-items:center;gap:8px;margin:7px 0;} .lrow input{flex:1;min-width:0;}
-        .lsvg{width:100%;height:auto;background:#0f161c;border:1px solid var(--line);border-radius:12px;}
+        .lsvg{width:100%;height:auto;background:var(--c38);border:1px solid var(--line);border-radius:12px;}
         .lsteps{font-size:13px;line-height:1.5;color:var(--sub);margin:12px 0;} .lsteps ol{margin:6px 0 0;padding-left:20px;} .lsteps li{margin:4px 0;} .lsteps b{color:var(--ink);}
         .lres{margin-top:10px;font-size:13.5px;}
-        .hd.un{background:#5b6670;color:#e8eef2;} .hd.run{background:var(--green);}
-        .vtx{width:12px;height:12px;border-radius:50%;background:#0b1013;border:2px solid var(--teal);}
-        .rhandle{width:20px;height:20px;border-radius:50%;background:#35D0A5;color:#0b1013;font:700 13px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid #0b1013;cursor:grab;box-shadow:0 0 0 1px #0007;}
-        .ohandle{width:14px;height:14px;border-radius:50%;background:var(--amber);border:2px solid #1b222a;}
-        .ovtx{width:11px;height:11px;border-radius:2px;background:#0b1013;border:2px solid #888;}
-        .bvtx{width:11px;height:11px;border-radius:50%;background:#0b1013;border:2px solid var(--blue);}
-        .leaflet-container{background:#0b1013;font-family:inherit;}
+        .hd.un{background:var(--c81);color:var(--c7);} .hd.run{background:var(--green);}
+        .vtx{width:12px;height:12px;border-radius:50%;background:var(--c73);border:2px solid var(--teal);}
+        .rhandle{width:20px;height:20px;border-radius:50%;background:var(--c10);color:var(--c73);font:700 13px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid var(--c73);cursor:grab;box-shadow:0 0 0 1px #0007;}
+        .ohandle{width:14px;height:14px;border-radius:50%;background:var(--amber);border:2px solid var(--c74);}
+        .ovtx{width:11px;height:11px;border-radius:2px;background:var(--c73);border:2px solid var(--c82);}
+        .bvtx{width:11px;height:11px;border-radius:50%;background:var(--c73);border:2px solid var(--blue);}
+        .leaflet-container{background:var(--c73);font-family:inherit;}
         .zinfo{margin-top:10px;}
         .yard{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;align-items:start;}
         .yard #lmap, .yard .ystat{height:clamp(420px, calc(100vh - 250px), 1600px);}
         .ystat{box-sizing:border-box;overflow:auto;padding:14px;}
         @media (max-width:860px){.yard{grid-template-columns:1fr;} .yard .ystat{height:auto;}}
         .ys-head{display:flex;align-items:center;gap:8px;margin-bottom:10px;} .ys-head h3{margin:0;font-size:16px;}
-        .actz{background:#121a21;border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:12px;}
+        .actz{background:var(--c61);border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:12px;}
         .actz .nm{font-size:14px;font-weight:600;margin-bottom:6px;}
         .actz svg{display:block;width:100%;height:auto;}
         .actz .pct{display:flex;align-items:baseline;gap:8px;margin-top:6px;} .actz .pct b{font-size:24px;}
-        .actz .bar{height:5px;border-radius:3px;background:#1d2a33;margin:6px 0 4px;overflow:hidden;} .actz .bar i{display:block;height:100%;width:0;background:var(--green);}
-        .zline.cur{background:#16251a;}
+        .actz .bar{height:5px;border-radius:3px;background:var(--c57);margin:6px 0 4px;overflow:hidden;} .actz .bar i{display:block;height:100%;width:0;background:var(--green);}
+        .zline.cur{background:var(--c83);}
         .demobar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 0;}
         .demobar input[type=range]{accent-color:var(--teal);}
-        .zline{display:flex;align-items:center;gap:8px;font-size:13px;padding:4px 2px;cursor:pointer;border-radius:6px;} .zline:hover{background:#1d2a33;} .zline span:last-child{margin-left:auto;}
+        .zline{display:flex;align-items:center;gap:8px;font-size:13px;padding:4px 2px;cursor:pointer;border-radius:6px;} .zline:hover{background:var(--c57);} .zline span:last-child{margin-left:auto;}
         .zpage{display:grid;grid-template-columns:minmax(260px,360px) 1fr;gap:14px;} @media (max-width:760px){.zpage{grid-template-columns:1fr;}}
         .back{background:none;border:0;color:var(--teal);cursor:pointer;font-size:14px;padding:6px 2px;min-height:32px;display:inline-flex;align-items:center;margin-bottom:6px;font-family:inherit;}
         .field{display:flex;flex-direction:column;gap:4px;margin:10px 0;} .field input[type=text],.field input:not([type]){width:100%;max-width:520px;}
         .chk{display:flex;align-items:center;gap:8px;font-size:13px;margin:10px 0;}
         /* Phones: one column everywhere, nothing wider than the screen. */
         @media (max-width:640px){
+          .layers .ltog{display:inline-flex;} .layers:not(.open) .grp{display:none;}
+          .tilenote{left:56px;right:8px;transform:none;max-width:none;font-size:12px;}
           .wrap{padding:12px 12px 48px;}
           header{flex-wrap:wrap;height:auto;row-gap:8px;column-gap:8px;}
           header h1{flex:1 1 auto;} #stopall{order:1;}
@@ -1219,6 +1246,8 @@ class WatershedPanel extends HTMLElement {
           .sgrid,.rgrid,.row2,.modal .cols,.lgrid{grid-template-columns:1fr;}
           .sgrid > div:first-child svg{max-width:200px;height:auto;}
           .modal{padding:8px;align-items:flex-start;}
+          .sheet .mfoot{position:sticky;bottom:-16px;z-index:2;background:var(--card);margin-bottom:-16px;padding:10px 0 16px;border-top:1px solid var(--line);}
+          .modal .list{max-height:38vh;}
           .sheet{padding:16px;border-radius:16px;max-height:calc(100vh - 16px);}
           .tile{padding:40px 14px 14px;gap:12px;min-height:0;}
           .tile .art{width:120px;height:120px;} .tile .art svg{width:120px;height:120px;}
@@ -1252,7 +1281,7 @@ class WatershedPanel extends HTMLElement {
         <header><button id="hamenu" class="hamenu" aria-label="Open the Home Assistant menu" title="Home Assistant menu"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg></button><h1>Watershed</h1><span class="sp"></span><span class="brk"></span><span id="heldchip"></span><span id="tierchip"></span>
           <span class="xchip state c-off" id="state">…</span>
           <button class="xbtn stop sm" id="stopall" disabled>■ Stop all</button></header>
-        <nav id="nav" aria-label="Watershed pages"></nav>
+        <div class="navwrap"><button class="navarr l" id="navl" tabindex="-1" aria-label="Scroll to earlier pages">\u2039</button><nav id="nav" aria-label="Watershed pages"></nav><button class="navarr r" id="navr" tabindex="-1" aria-label="Scroll to more pages">\u203a</button></div>
         <div id="body"></div>
       </div>`;
     this._renderNav();
@@ -1267,6 +1296,8 @@ class WatershedPanel extends HTMLElement {
   }
   _goTab(t) {
     if (t === this._tab) return;
+    if (this._tab === "settings" && this._setDirty && !confirm("You have unsaved settings. Leave without saving them?")) return;
+    if (this._tab === "settings") this._setDirty = false;
     if (this._tab === "editor" && this._dirty && !confirm("You have unsaved map changes. Leave the editor anyway? (They stay until you reload; Save keeps them.)")) return;
     if ((this._tab === "yard" || this._tab === "editor") && this._lmap) { this._stopAnim(); this._finishShape(true); this._lmap.remove(); this._lmap = null; }
     this._tab = t; if (t !== "zones") this._zonePage = null;
@@ -1284,8 +1315,15 @@ class WatershedPanel extends HTMLElement {
     // edge only while there are more tabs off to the right.
     const on = nav.querySelector(".on");
     if (on && (on.offsetLeft < nav.scrollLeft || on.offsetLeft + on.offsetWidth > nav.scrollLeft + nav.clientWidth)) nav.scrollLeft = on.offsetLeft - 8;
-    const edge = () => nav.classList.toggle("more", nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 4);
-    if (!nav._edge) { nav._edge = true; nav.addEventListener("scroll", edge, { passive: true }); }
+    const wrap = nav.parentElement;
+    const edge = () => { const more = nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 4, less = nav.scrollLeft > 4;
+      nav.classList.toggle("more", more); wrap.classList.toggle("more", more); wrap.classList.toggle("less", less); };
+    if (!nav._edge) {
+      nav._edge = true; nav.addEventListener("scroll", edge, { passive: true }); window.addEventListener("resize", edge, { passive: true });
+      const by = (d) => nav.scrollBy({ left: d * Math.max(120, nav.clientWidth * 0.6), behavior: "smooth" });
+      this.shadowRoot.getElementById("navl").addEventListener("click", () => by(-1));
+      this.shadowRoot.getElementById("navr").addEventListener("click", () => by(1));
+    }
     edge();
   }
 
@@ -1311,7 +1349,11 @@ class WatershedPanel extends HTMLElement {
     if (this._tab !== "zones") this._zonesTimer(false);
     this._updateHeader();
     if (this._tab === "yard") { this._edit = false; return this._renderMap(body); }
-    if (this._tab === "editor") { this._edit = true; return this._renderMap(body); }
+    if (this._tab === "editor") {
+      this._edit = true;
+      if (this._tbHelp === undefined) { let seen = false; try { seen = localStorage.getItem("watershed_editor_help") === "1"; localStorage.setItem("watershed_editor_help", "1"); } catch (e) { /* storage off */ } this._tbHelp = !seen; }
+      return this._renderMap(body);
+    }
     if (this._error && this._tab === "zones" && !this._data) { body.innerHTML = `<div class="err">${this._esc(this._error)}</div>`; return; }
     if (this._tab === "zones") { this._loadPlanData(); body.innerHTML = this._zonePage != null ? this._zoneDetail(this._zonePage) : this._zonesList(); this._wireZones(); this._zonesLive(false); }
     else if (this._tab === "plan") { this._loadPlanData(); body.innerHTML = this._planPage(); this._wirePlan(); }
@@ -1432,8 +1474,8 @@ class WatershedPanel extends HTMLElement {
   }
   _condLine(n) {
     const c = this._condFor(n);
-    return c.hold.length ? `<div class="meta" style="color:#9fd0ff">Held · ${this._esc(c.hold.join(", "))}</div>`
-      : c.skip.length ? `<div class="meta" style="color:#c9b6f5">Skipped today · ${this._esc(c.skip.join(", "))}</div>` : "";
+    return c.hold.length ? `<div class="meta" style="color:var(--held)">Held · ${this._esc(c.hold.join(", "))}</div>`
+      : c.skip.length ? `<div class="meta" style="color:var(--skipc)">Skipped today · ${this._esc(c.skip.join(", "))}</div>` : "";
   }
   _tileState(n) {
     const rs = this._runState(n), m = this._zoneMeta(n), nx = this._nextRun(n);
@@ -1663,13 +1705,13 @@ class WatershedPanel extends HTMLElement {
             <div class="xkv"><span>Duration</span><span class="num"><b>${this._mmss(secs)}</b>${s.mode === "passes" ? ` (${s.passes} × ${this._mmss(ps)})` : ""}</span></div>
             <div class="xkv"><span>Finishes</span><span class="num">${this._clock(fin)}</span></div>
             <div class="xkv"><span>Restrictions</span>${chk}</div>
-            ${held.length ? `<div class="xkv"><span>Conditions</span><span style="color:#9fd0ff;text-align:right">Held · ${this._esc(held.join(", "))}</span></div>` : ""}
+            ${held.length ? `<div class="xkv"><span>Conditions</span><span style="color:var(--held);text-align:right">Held · ${this._esc(held.join(", "))}</span></div>` : ""}
             <div class="tl">${wins}<div class="blk" style="left:${pct(hNow)};width:max(6px,${pct(secs / 3600)})"></div><div class="now" style="left:${pct(hNow)}"></div></div>
             <div class="ax"><span style="left:0;transform:none">12a</span><span style="left:25%">6a</span><span style="left:50%">noon</span><span style="left:75%">6p</span><span style="left:100%;transform:translateX(-100%)">12a</span></div>
             <div class="xkv" style="margin-top:6px"><span>Plan effect</span><span style="text-align:right">${effect}</span></div>
           </div>
           ${s.err ? `<div class="warn" style="margin-top:12px">${this._esc(s.err)}</div>` : ""}
-          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px">
+          <div class="mfoot" style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px">
             <button class="xbtn" data-x="1">Cancel</button>
             ${tierOk ? `<button class="xbtn go" data-go="0" ${s.busy ? "disabled" : ""}>▶ Start · ${this._mmss(secs)}</button>`
               : `<button class="xbtn stop" data-go="1" ${s.busy ? "disabled" : ""}>Run anyway</button>`}</div>
@@ -1870,7 +1912,7 @@ class WatershedPanel extends HTMLElement {
     const prog = this._restr.program, st = this._restr.status || {}, tpl = this._restr.templates || [];
     const clock = (t) => t.days === "none" ? "" : `<div><div class="clock">${(t.windows.length ? t.windows : [{ start: "00:00", end: "23:59" }]).map((w) => `<b style="left:${(this._hrs(w.start) / 24 * 100).toFixed(1)}%;width:${((this._hrs(w.end) - this._hrs(w.start)) / 24 * 100).toFixed(1)}%"></b>`).join("")}</div><div class="cax"><span>12a</span><span>6a</span><span>noon</span><span>6p</span><span>12a</span></div></div>`;
     const tiers = prog.tiers.map((t) => `<div class="tier ${prog.active === t.id ? "on" : ""}" data-tier="${t.id}" style="--tc:${t.color}" tabindex="0">
-        <span class="sw"></span><div style="flex:1;min-width:0"><div class="tname">${this._esc(t.name)}${prog.active === t.id ? ` <span style="color:${t.color};font-size:11px;margin-left:6px">${st.in_force ? "IN FORCE" : "ACTIVE · OFF SEASON"}</span>` : ""}</div>
+        <span class="sw"></span><div style="flex:1;min-width:0"><div class="tname">${this._esc(t.name)}${prog.active === t.id ? ` <span class="dyn" style="--dyn:${t.color};font-size:11px;margin-left:6px">${st.in_force ? "IN FORCE" : "ACTIVE · OFF SEASON"}</span>` : ""}</div>
         <div class="trule">${this._esc(this._tierRule(t, prog))}</div>
         <div style="display:flex;gap:8px;align-items:center">${DAYS(this._tierDaysThisWeek(t, prog))}<span class="sub" style="font-size:11px;color:var(--faint)">this week</span></div>
         ${t.note ? `<div class="sub" style="font-size:11px;color:var(--faint);margin-top:6px">${this._esc(t.note)}</div>` : ""}</div>
@@ -1903,7 +1945,7 @@ class WatershedPanel extends HTMLElement {
     if (!pv) return `<h3>What ${this._esc(t.name)} does to your plan</h3><div class="sub" style="color:var(--sub);margin-top:6px">Working it out…</div>`;
     const mins = pv.days.map((d) => d.runs.reduce((a, r) => a + r.seconds / 60, 0)), mx = Math.max(10, ...mins);
     const bars = pv.days.map((d, i) => d.allowed && !d.past ? `<div style="--dc:var(${DC[i]})"><div class="col"><div class="seg2" style="height:${Math.max(4, mins[i] / mx * 110).toFixed(0)}px"></div></div><div class="lb">${L[i]}</div></div>`
-      : `<div><div class="col"><div class="seg2" style="height:4px;background:#1f2a34"></div></div><div class="lb" style="opacity:.5">${L[i]}</div></div>`).join("");
+      : `<div><div class="col"><div class="seg2" style="height:4px;background:var(--track)"></div></div><div class="lb" style="opacity:.5">${L[i]}</div></div>`).join("");
     const rows = pv.zones.filter((z) => z.target > 0).map((z) => { const got = z.delivered + z.planned, ok = got >= z.target;
       return `<div class="xkv"><span style="color:var(--ink)">${this._esc(z.name || this._zoneMeta(z.zone).name)}</span><span class="${ok ? "ok" : "bad"}">${Math.min(got, z.target)} of ${z.target} passes${ok ? " ✓" : " · " + (z.target - got) + " short"}</span></div>`; }).join("");
     const shortN = pv.zones.reduce((a, z) => a + Math.max(0, z.target - z.delivered - z.planned), 0);
@@ -1977,7 +2019,7 @@ class WatershedPanel extends HTMLElement {
       <div class="field"><span class="lbl">Most passes per zone per day (optional)</span><input type="number" id="te_cap" min="1" max="20" value="${t.max_passes_per_day || ""}" placeholder="no limit" style="width:110px"></div>`}
       <div class="field"><span class="lbl">Manual runs</span><div class="xseg">${[["follow", "Same rules"], ["blocked", "Not allowed"], ["any", "Always allowed"]].map(([v, l]) => `<button class="${t.manual === v ? "on" : ""}" data-man="${v}">${l}</button>`).join("")}</div></div>
       <div class="field"><span class="lbl">Note (from the notice, optional)</span><input id="te_note" value="${this._esc(t.note)}" maxlength="200"></div>
-      <div style="display:flex;justify-content:space-between;margin-top:16px">${t.id ? `<button class="xbtn stop" data-del>Delete tier</button>` : "<span></span>"}
+      <div class="mfoot" style="display:flex;justify-content:space-between;margin-top:16px">${t.id ? `<button class="xbtn stop" data-del>Delete tier</button>` : "<span></span>"}
         <div style="display:flex;gap:10px"><button class="xbtn" data-x>Cancel</button><button class="xbtn go" data-save>Save tier</button></div></div></div>`;
     const keep = () => { t.name = m.querySelector("#te_name").value; t.note = m.querySelector("#te_note").value; const c = m.querySelector("#te_cap"); if (c) t.max_passes_per_day = parseInt(c.value, 10) || null; };
     const re = () => { keep(); this._renderTierEditor(); };
@@ -2067,7 +2109,7 @@ class WatershedPanel extends HTMLElement {
     const col = this._actionColor(r.action);
     return `<div class="rule ${live.active ? "active" : ""} ${r.enabled ? "" : "off"}" style="--k:${col}" data-rid="${r.id}"><span class="bar"></span>
       <div style="min-width:0"><div class="nm">${this._esc(r.name)}</div><div class="sent">${this._ruleSentence(r)}</div></div>
-      <div class="live" data-live="${r.id}" style="${live.active ? "color:" + col : ""}">${this._esc(live.text || "…")}<small>${this._esc(rd.note && live.active !== undefined ? rd.note + " · " + (live.why || "") : live.why || "")}</small></div>
+      <div class="live${live.active ? " dyn" : ""}" data-live="${r.id}" ${live.active ? `style="--dyn:${col}"` : ""}>${this._esc(live.text || "…")}<small>${this._esc(rd.note && live.active !== undefined ? rd.note + " · " + (live.why || "") : live.why || "")}</small></div>
       <span class="xseg mini"><button class="${r.enabled ? "" : "on"}" data-ron="0">Off</button><button class="${r.enabled ? "on" : ""}" data-ron="1">On</button></span>
       <button class="xbtn ghost sm" data-redit="${r.id}" aria-label="Edit ${this._esc(r.name)}">✎</button></div>`;
   }
@@ -2100,7 +2142,7 @@ class WatershedPanel extends HTMLElement {
       const card = root.querySelector(`[data-rid="${r.id}"]`); if (!card) continue;
       const fresh = document.createElement("div"); fresh.innerHTML = this._ruleCard(r);
       const nc = fresh.firstElementChild, ol = card.querySelector("[data-live]"), nl = nc.querySelector("[data-live]");
-      card.className = nc.className; if (ol && nl) { ol.innerHTML = nl.innerHTML; ol.setAttribute("style", nl.getAttribute("style") || ""); }
+      card.className = nc.className; if (ol && nl) { ol.innerHTML = nl.innerHTML; ol.className = nl.className; ol.setAttribute("style", nl.getAttribute("style") || ""); }
     }
   }
   _wireConditions() {
@@ -2142,7 +2184,10 @@ class WatershedPanel extends HTMLElement {
     // a dialog: screen readers treat the rest as inert; keyboard focus starts inside it
     const sh = m.querySelector("[role=dialog]"); if (sh) sh.setAttribute("aria-modal", "true");
     // (also after a re-render, which replaces the dialog's contents and drops focus)
-    setTimeout(() => { if (!m.isConnected || m.contains(r.activeElement)) return; const f = m.querySelector("input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea, button:not([disabled]):not([data-x])") || m.querySelector("button"); if (f) f.focus({ preventScroll: true }); }, 0);
+    setTimeout(() => { if (!m.isConnected || m.contains(r.activeElement)) return;
+      // on a touch screen, focus the dialog itself: focusing a text box would pop the keyboard over half of it
+      if (window.matchMedia && matchMedia("(pointer:coarse)").matches && sh) { sh.tabIndex = -1; sh.focus({ preventScroll: true }); return; }
+      const f = m.querySelector("input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea, button:not([disabled]):not([data-x])") || m.querySelector("button"); if (f) f.focus({ preventScroll: true }); }, 0);
     return m;
   }
   // after a dialog closes, put keyboard focus back where it was
@@ -2173,7 +2218,7 @@ class WatershedPanel extends HTMLElement {
     const s = p.sel;
     const side = s ? `<div style="font-weight:700">${this._esc(s.name)}</div><div class="sub" style="margin-top:2px">${tag(s) === "number" ? "Number" : "State"}${s.unit ? " · unit " + this._esc(s.unit) : ""} · now ${this._esc(s.state)}</div>
         <div class="lbl">Tests that fit</div><ul class="fit">${this._fitTests(s).map((t) => `<li>${this._esc(t)}</li>`).join("")}</ul>
-        <button class="xbtn go" data-use style="margin-top:14px;width:100%">Use this entity</button>` : `<div class="sub">Pick an entity on the left.</div>`;
+        <div class="mfoot"><button class="xbtn go" data-use style="margin-top:14px;width:100%">Use this entity</button></div>` : `<div class="sub">Pick an entity on the left.</div>`;
     const title = { sensor: "Add sensor", mower: "Pick the mower", weather: "Pick a weather entity", tracker: "Pick the RTK mower or receiver" }[p.kind];
     const m = this._modal("cpick", `<div class="sheet" style="width:min(820px,100%)" role="dialog" aria-label="${title}">
       <div style="display:flex;justify-content:space-between;align-items:flex-start"><div><div style="font-size:18px;font-weight:700">${title}</div><div class="sub" style="margin-top:2px">Pick any Home Assistant entity. Watershed offers only the tests that fit it.</div></div><button class="xbtn ghost sm" data-x>✕</button></div>
@@ -2260,7 +2305,7 @@ class WatershedPanel extends HTMLElement {
           <div class="sub" style="margin-top:4px">After the spring catch-cup test, Watershed can work this out from the rain depth.</div>`}` : ""}
       <div class="row2"><div><div class="lbl">If the entity is unavailable</div>${seg("cun", [["ignore", "Ignore the rule"], ["hold", "Hold watering"]], r.if_unavailable)}</div>
         <div><div class="lbl">Rule</div>${seg("cen", [["0", "Off"], ["1", "On"]], r.enabled ? "1" : "0")}</div></div>
-      <div style="display:flex;justify-content:space-between;margin-top:18px">${c.isNew ? "<span></span>" : `<button class="xbtn stop" data-cdel>Delete rule</button>`}
+      <div class="mfoot" style="display:flex;justify-content:space-between;margin-top:18px">${c.isNew ? "<span></span>" : `<button class="xbtn stop" data-cdel>Delete rule</button>`}
         <div style="display:flex;gap:10px"><button class="xbtn" data-x>Cancel</button><button class="xbtn go" data-csave>Save rule</button></div></div></div>`, () => { this._ced = null; });
     const num = (id) => { const x = m.querySelector("#" + id); return x ? parseFloat(x.value) : null; };
     const keep = () => {
@@ -2354,7 +2399,7 @@ class WatershedPanel extends HTMLElement {
       ${opts.soil ? `<div class="field"><span class="lbl">${this._esc(opts.soil)} (sets the wet line: field capacity)</span><select data-popt="soil">${Object.entries(soils).map(([k, fc]) => `<option value="${k}" ${p.opt.soil === k ? "selected" : ""}>${SOILN[k] || k} · ${fc}%</option>`).join("")}</select></div>` : ""}
       ${p.err ? `<div class="warn" style="margin-top:12px">${this._esc(p.err)}</div>` : ""}
       <div class="sub" style="margin-top:12px">The rules are added to your list; edit or switch off any of them afterwards.</div>
-      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px"><button class="xbtn" data-x>Cancel</button><button class="xbtn go" data-pgo>Add rules</button></div></div>`, () => { this._pkl = null; });
+      <div class="mfoot" style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px"><button class="xbtn" data-x>Cancel</button><button class="xbtn go" data-pgo>Add rules</button></div></div>`, () => { this._pkl = null; });
     m.querySelectorAll("[data-prole]").forEach((s) => s.addEventListener("change", () => { p.map[s.dataset.prole] = s.value; }));
     m.querySelectorAll("[data-popt]").forEach((s) => s.addEventListener("change", () => { p.opt[s.dataset.popt] = s.value; }));
     m.querySelector("[data-pgo]").addEventListener("click", async () => {
@@ -2385,7 +2430,7 @@ class WatershedPanel extends HTMLElement {
       ${roles.zones.map((role) => `<div class="field"><span class="lbl">Zone ${this._esc(role.split(":")[1] || "")} in the file is your…</span><select data-irole="${this._esc(role)}"><option value="">None (drop it)</option>${this._zoneList().map((z) => `<option value="${z.n}" ${String(p.map[role]) === String(z.n) ? "selected" : ""}>${z.n} · ${this._esc(z.name)}</option>`).join("")}</select></div>`).join("")}
       <label class="chk" style="margin-top:12px"><input type="checkbox" id="ireplace" ${p.replace ? "checked" : ""}> Replace my current rules (otherwise they're added)</label>
       ${p.err ? `<div class="warn" style="margin-top:12px">${this._esc(p.err)}</div>` : ""}
-      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px"><button class="xbtn" data-x>Cancel</button><button class="xbtn go" data-igo>Import</button></div></div>`, () => { this._imp = null; });
+      <div class="mfoot" style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px"><button class="xbtn" data-x>Cancel</button><button class="xbtn go" data-igo>Import</button></div></div>`, () => { this._imp = null; });
     m.querySelectorAll("[data-irole]").forEach((s) => s.addEventListener("change", () => { p.map[s.dataset.irole] = /^zone:/.test(s.dataset.irole) ? (s.value ? +s.value : "") : s.value; }));
     m.querySelector("#ireplace").addEventListener("change", (e) => { p.replace = e.target.checked; });
     m.querySelector("[data-igo]").addEventListener("click", async () => {
@@ -2513,7 +2558,7 @@ class WatershedPanel extends HTMLElement {
     const s = this._loc, h = s.head, refs = this._refs(), ties = this._refTies(), tape = h.tape || {};
     if (refs.length < 2) {
       return `<div style="grid-column:1/-1"><div class="lsteps"><b>Measure from two or more fixed points.</b> House corners, a fence post or a driveway corner work well: anything you can hook a tape on that won't move.
-        <ol><li>Add the points: close this, choose <b>Reference points</b> in the Heads toolbar, and click each one on the map (as close as the map allows; the tape fixes the rest).</li>
+        <ol><li>Add the points: close this, choose <b>Reference points</b> in the Heads toolbar, and tap or click each one on the map (as close as the map allows; the tape fixes the rest).</li>
         <li>Measure between the reference points once (catches a wrong reading later).</li><li>For each head, measure from two or three of them. Watershed works out where it is.</li></ol></div>
         <button class="xbtn go" data-addrefs>Add reference points on the map</button></div>`;
     }
@@ -2542,7 +2587,7 @@ class WatershedPanel extends HTMLElement {
         ${pairs.map(([a, b]) => `<div class="lrow"><span class="refpt sm">${this._esc(a.name)}</span><span class="sub">to</span><span class="refpt sm">${this._esc(b.name)}</span><input data-tie="${a.id}|${b.id}" value="${this._esc(tieVal(a, b))}" placeholder="optional" autocomplete="off"></div>`).join("")}</details>
         <div class="sub" style="margin-top:10px">Hook the tape on the reference point and read it at the centre of the head's cap. Feet and inches (23' 6"), decimal feet or metres all work.</div></div>
       <div><div id="lsk">${sk.length ? this._locSvg(sk) : ""}</div>${result}
-        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px"><button class="xbtn" data-x2>Cancel</button><button class="xbtn go" data-tapply ${r && r.ok ? "" : "disabled"}>Move head here</button></div></div>`;
+        <div class="mfoot" style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px"><button class="xbtn" data-x2>Cancel</button><button class="xbtn go" data-tapply ${r && r.ok ? "" : "disabled"}>Move head here</button></div></div>`;
   }
   _toLocalM(ll, o) { const kx = M_PER_DEG * Math.cos(o.lat * Math.PI / 180); return [(ll.lng - o.lng) * kx, (ll.lat - o.lat) * M_PER_DEG]; }
   _wireTape(m, rightOnly) {
@@ -2611,12 +2656,12 @@ class WatershedPanel extends HTMLElement {
       sk.push({ kind: "old", c: [0, 0] });
       if (r.ok) sk.push({ kind: "new", c: r.local });
       const q = { good: ["#5fd0a8", "Good"], fair: ["#e6b450", "Fair"], poor: ["#ff8fa3", "Poor: drive the passes again"] }[r.quality] || ["#8a96a0", ""];
-      right = `${this._locSvg(sk)}${r.ok ? `<div class="lres"><div><b style="color:${q[0]}">${q[1]}</b> · ${r.mode === "stand" ? `held still, points within ${this._fmtLen(r.spread_m)}` : `passes meet within ${this._fmtLen(r.spread_m)}`}</div>
+      right = `${this._locSvg(sk)}${r.ok ? `<div class="lres"><div><b class="dyn" style="--dyn:${q[0]}">${q[1]}</b> · ${r.mode === "stand" ? `held still, points within ${this._fmtLen(r.spread_m)}` : `passes meet within ${this._fmtLen(r.spread_m)}`}</div>
           <div class="sub">${r.mode === "stand" ? `${r.points} points averaged · ` : `${r.lines} crossing line${r.lines === 1 ? "" : "s"} from ${r.passes} passes · `}${this._fmtLen(r.moved_m)} from where it is on the map now${r.dropped ? ` · ${r.dropped} points left out` : ""}</div>
           ${r.mode === "stand" || r.all_both_ways ? "" : `<div class="sub" style="margin-top:6px">Some lines were driven one way only (dashed)${rtk.offset != null ? "; corrected with the learned antenna offset" : ", so the antenna's offset from the robot's centre isn't cancelled. Drive each line both ways for the best result"}.</div>`}
           ${r.antenna_offset_m != null ? `<div class="sub" style="margin-top:6px">Antenna measured ${this._fmtLen(r.antenna_offset_m)} ${r.antenna_offset_m >= 0 ? "left" : "right"} of centre.</div>` : ""}</div>`
         : `<div class="warn" style="margin-top:8px">${this._esc(r.error)}</div>`}
-        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px"><button class="xbtn" data-x2>Cancel</button><button class="xbtn go" data-yapply ${r.ok && r.quality !== "poor" ? "" : "disabled"}>Move head here</button></div>`;
+        <div class="mfoot" style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px"><button class="xbtn" data-x2>Cancel</button><button class="xbtn go" data-yapply ${r.ok && r.quality !== "poor" ? "" : "disabled"}>Move head here</button></div>`;
     }
     return left + `<div>${right}</div>`;
   }
@@ -2941,9 +2986,15 @@ class WatershedPanel extends HTMLElement {
   _tileNote(text) {
     const host = this._lmap && this._lmap.getContainer(); if (!host) return;
     let n = this.shadowRoot.getElementById("tilenote");
-    if (!text) { if (n) n.remove(); return; }
-    if (!n) { n = document.createElement("div"); n.id = "tilenote"; n.className = "tilenote"; host.appendChild(n); }
-    n.textContent = text;
+    if (!text || text === this._tileHidden) { if (n) n.remove(); return; }   // closed once: stays closed until a different problem
+    if (!n) {
+      n = document.createElement("div"); n.id = "tilenote"; n.className = "tilenote"; n.setAttribute("role", "status");
+      n.innerHTML = '<span></span><button type="button" aria-label="Close this note">\u00d7</button>';
+      n.querySelector("button").addEventListener("click", (e) => { e.stopPropagation(); this._tileHidden = n.firstChild.textContent; n.remove(); });
+      ["click", "dblclick", "mousedown", "touchstart", "pointerdown", "wheel"].forEach((t) => n.addEventListener(t, (e) => e.stopPropagation()));
+      host.appendChild(n);
+    }
+    n.firstChild.textContent = text;
   }
   _sourcesCard() {
     const sat = this._sat(), all = this._allSources();
@@ -2974,6 +3025,10 @@ class WatershedPanel extends HTMLElement {
         <button class="xbtn go" id="setsave">${this._saveMsg || "Save settings"}</button></div>
       <div class="grid2" style="align-items:start"><div style="display:flex;flex-direction:column;gap:14px">
       ${this._sourcesCard()}
+      <div class="card"><h3>Appearance</h3>
+        <div style="display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:6px">${[["auto", "Match Home Assistant"], ["dark", "Dark"], ["light", "Light"]].map(([v, l]) =>
+          `<label class="chk"><input type="radio" name="s_theme" value="${v}" ${(st.theme || "auto") === v ? "checked" : ""}> ${l}</label>`).join("")}</div>
+      </div>
       <div class="card"><h3>Irrigreen schedules</h3>
         <label class="chk"><input type="checkbox" id="s_hide" ${st.hideSchedules ? "checked" : ""}> Don't warn me about the controller's own schedules</label>
         ${this._schedule()}
@@ -2998,7 +3053,8 @@ class WatershedPanel extends HTMLElement {
       <div class="card" id="backupcard"><h3>Master backup</h3><div class="muted">Checking\u2026</div></div>
       ${this._featuresCard()}
       <div class="card"><h3>Controller</h3>${ids}<div class="xkv" style="margin-top:8px"><span>Watershed</span><span>v${WS_VERSION}</span></div></div>
-      </div></div>`;
+      </div></div>
+      <div class="savebar" id="setbar" role="status" ${this._setDirty ? "" : "hidden"}><span>Unsaved changes</span><button class="xbtn go" id="setbarsave">Save settings</button></div>`;
   }
   async _loadBackupCard() {
     const el = this.shadowRoot.getElementById("backupcard"); if (!el) return;
@@ -3068,6 +3124,7 @@ class WatershedPanel extends HTMLElement {
     r.getElementById("setsave").addEventListener("click", () => {
       const pick = r.querySelector('input[name="s_src"]:checked'); if (pick) this._sat().layer = pick.value;
       this._map.settings.hideSchedules = r.getElementById("s_hide").checked;
+      this._map.settings.theme = (r.querySelector('input[name="s_theme"]:checked') || {}).value || "auto"; this._applyTheme();
       const tm = (r.querySelector('input[name="s_tm"]:checked') || {}).value === "ft" ? "ft" : "psi";
       const psi = parseFloat(r.getElementById("s_psi").value), ftv = parseFloat(r.getElementById("s_ft").value);
       if (tm === "psi" && !(psi >= 40 && psi <= 80)) { alert("Water pressure must be between 40 and 80 PSI \u2014 the range Irrigreen heads are rated for."); return; }
@@ -3082,8 +3139,15 @@ class WatershedPanel extends HTMLElement {
         for (const h of this._map.heads) if (h.calibrated || h.reverse === true) h.reverse = !h.reverse;
         this._map.settings.shapeCCW = ccw;
       }
+      this._setDirty = false; const bar = r.getElementById("setbar"); if (bar) bar.hidden = true;
       this._renderNav(); this._saveMap();
     });
+    // the fields Save settings reads: show a bar that stays in view until they're saved
+    const SETF = /^(s_src|s_hide|s_tm|s_psi|s_ft|s_dir|s_theme)$/;
+    const mark = (e) => { const t = e.target; if (!t || !(SETF.test(t.name || "") || SETF.test(t.id || ""))) return;
+      this._setDirty = true; const bar = r.getElementById("setbar"); if (bar) bar.hidden = false; };
+    if (!this._setWired) { const pg = r.getElementById("body"); pg.addEventListener("input", mark); pg.addEventListener("change", mark); this._setWired = true; }
+    const bs = r.getElementById("setbarsave"); if (bs) bs.addEventListener("click", () => r.getElementById("setsave").click());
   }
   _activeName() {
     const p = (this._map.profiles || []).find((x) => x.id === this._map.activeProfile);
@@ -3197,7 +3261,13 @@ class WatershedPanel extends HTMLElement {
   async _renderMap(body) {
     if (!this._map) { body.innerHTML = `<div class="muted">Loading map...</div>`; return; }
     if (!this._edit) {
-      body.innerHTML = `<div class="layers" id="layers"></div>
+      const fresh = !(this._map.boundaries || []).some((b) => b.points && b.points.length >= 3) && !(this._map.heads || []).length;
+      body.innerHTML = `${fresh ? `<div class="card start"><h3>Start by drawing your yard</h3>
+          <ol><li><b>Yard areas:</b> tap around the edge of the lawn.</li><li><b>Obstacles:</b> outline the house, beds and patios.</li>
+          <li><b>Heads:</b> tap where each sprinkler head is and pick its zone.</li><li><b>Zones:</b> Auto-layout splits the lawn between the heads.</li></ol>
+          <div class="sub">Watering works without a map; the map adds coverage checks and live zone shading.</div>
+          <button class="xbtn go" id="startmap">Open the map editor</button></div>` : ""}
+        <div class="layers" id="layers"></div>
         <div class="yard"><div><div id="lmap"></div><div class="demobar" id="demobar"></div><div class="zinfo" id="zinfo"></div></div>
         <div class="card ystat" id="status"></div></div>`;
     } else {
@@ -3205,6 +3275,7 @@ class WatershedPanel extends HTMLElement {
         <div class="note">Your layout is saved in Home Assistant, not on the controller.</div><div id="profwrap">${this._profiles()}</div>`;
       this._wireProfiles();
     }
+    const sm = this.shadowRoot.getElementById("startmap"); if (sm) sm.addEventListener("click", () => { this._sub = "areas"; this._goTab("editor"); });
     this._applyMode(); this._renderStatus(); this._renderMapToolbar(); this._renderLayers(); this._renderDemoBar(); this._renderAfReport();
     try { await this._ensureLeaflet(); } catch (e) { this.shadowRoot.getElementById("lmap").innerHTML = `<div class="err">Map library failed to load.</div>`; return; }
     this._initMap();
@@ -3234,7 +3305,7 @@ class WatershedPanel extends HTMLElement {
       ${act != null ? `<div class="actz" id="actblock"></div>` : ""}
       ${row("Last run", this._lastRunText(d))}
       ${row("Rain/freeze sensor", rain ? `<b>${rain.some((x) => x) ? "tripped" : "clear"}</b>` : "")}
-      ${row("Errors", d.dashboard.error_count ? `<b style="color:#f6a">${d.dashboard.error_count}</b>` : "none")}
+      ${row("Errors", d.dashboard.error_count ? `<b style="color:var(--err)">${d.dashboard.error_count}</b>` : "none")}
       ${row("Weather adjust", (d.system_info.controller || {}).weather_adjust + "\u00d7")}
       ${warn}
       <div class="sub" style="margin:12px 0 4px">Zones</div><div class="zlist">${zones}</div>
@@ -3336,7 +3407,10 @@ class WatershedPanel extends HTMLElement {
     const ly = this._settings().layers, base = this._sat().layer || "osm", srcs = this._allSources(), cmp = this._cmp || {};
     const chip = (k, l) => `<button class="chip ${ly[k] ? "on" : ""}" data-ly="${k}">${ly[k] ? "✓ " : ""}${l}</button>`;
     // two groups that wrap as whole units, never mid-group
-    el.innerHTML = `<span class="grp"><span>Show</span>${chip("zones", "Zones")}${chip("heads", "Heads")}${chip("areas", "Yard areas")}${chip("obstacles", "Obstacles")}${chip("throw", "Throw circles")}</span>
+    el.classList.toggle("open", !!this._layersOpen);
+    const bname = (srcs.find((x) => x.id === base) || {}).short || "Map";
+    el.innerHTML = `<button class="chip ltog" id="ltog" aria-expanded="${this._layersOpen ? "true" : "false"}" aria-controls="layers">Layers \u00b7 ${this._esc(bname)} ${this._layersOpen ? "\u25b4" : "\u25be"}</button>
+      <span class="grp"><span>Show</span>${chip("zones", "Zones")}${chip("heads", "Heads")}${chip("areas", "Yard areas")}${chip("obstacles", "Obstacles")}${chip("throw", "Throw circles")}</span>
       <span class="grp"><span>Map</span>
       ${srcs.map((x) => `<button class="chip ${base === x.id ? "on" : ""}" data-base="${x.id}">${this._esc(x.short || x.name)}</button>`).join("")}
       ${this._edit && base !== "osm" ? `<button class="chip" id="alignbtn" title="Drag the photo to line it up with located heads and reference points">Line up photo…</button>` : ""}</span>
@@ -3345,6 +3419,7 @@ class WatershedPanel extends HTMLElement {
     el.querySelectorAll("[data-ly]").forEach((b) => b.addEventListener("click", () => { ly[b.dataset.ly] = !ly[b.dataset.ly]; this._dirty = true; this._applyLayers(); this._renderLayers(); this._renderMapToolbar(); }));
     el.querySelectorAll("[data-base]").forEach((b) => b.addEventListener("click", () => { if (this._align) this._endAlign(true); this._tileNote(null); this._sat().layer = b.dataset.base; this._dirty = true; this._applyBase(); this._renderLayers(); this._renderMapToolbar(); }));
     const ab = el.querySelector("#alignbtn"); if (ab) ab.addEventListener("click", () => this._align ? null : this._startAlign());
+    el.querySelector("#ltog").addEventListener("click", () => { this._layersOpen = !this._layersOpen; this._renderLayers(); });
     const cs = el.querySelector("#cmpsel"); if (cs) cs.addEventListener("change", () => { this._cmp = cs.value ? { id: cs.value, opacity: (this._cmp && this._cmp.opacity) ?? 0.5 } : null; this._applyBase(); this._renderLayers(); });
     const co = el.querySelector("#cmpop"); if (co) co.addEventListener("input", () => { this._cmp.opacity = +co.value; if (this._cmpLayer) this._cmpLayer.setOpacity(+co.value); });
   }
@@ -3389,6 +3464,15 @@ class WatershedPanel extends HTMLElement {
     this._ctlEl = new Ctl().addTo(map).getContainer();
     this._applyLayers();
     map.on("click", (e) => this._mapClick(e));
+    // keyboard: arrow keys pan (Leaflet), Enter adds a point at the centre cross, or moves the selected head there
+    { const c = map.getContainer(), x = document.createElement("div"); x.className = "ws-cross"; x.setAttribute("aria-hidden", "true"); c.appendChild(x);
+      c.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Enter" || ev.target !== c || !this._edit) return;
+        ev.preventDefault();
+        const ctr = map.getCenter();
+        if (this._mode === "headsel" && this._selHeadObj()) { const h = this._selHeadObj(); h.lat = +ctr.lat.toFixed(7); h.lng = +ctr.lng.toFixed(7); this._dirty = true; this._redraw(); return; }
+        this._mapClick({ latlng: ctr });
+      }); }
     setTimeout(() => { map.invalidateSize(); this._fit(); this._redraw(); }, 60);
     this._redraw();
   }
@@ -3430,7 +3514,7 @@ class WatershedPanel extends HTMLElement {
     if (box) {
       box.style.cursor = this._measuring ? "crosshair" : "";
       const old = box.querySelector(".ws-mnote"); if (old) old.remove();
-      if (this._measuring) { const n = document.createElement("div"); n.className = "ws-mnote"; n.textContent = "Click points to measure · click the ruler again to stop"; box.appendChild(n); }
+      if (this._measuring) { const n = document.createElement("div"); n.className = "ws-mnote"; n.textContent = this._touchWords("Click points to measure · click the ruler again to stop"); box.appendChild(n); }
     }
     this._redraw();
   }
@@ -3447,6 +3531,7 @@ class WatershedPanel extends HTMLElement {
   }
 
   _mapClick(e) {
+    this._hintNote = null;
     if (this._anim && this._anim.autofit) return;
     if (this._measuring) { this._measureAdd(e.latlng); return; }
     const ll = { lat: +e.latlng.lat.toFixed(7), lng: +e.latlng.lng.toFixed(7) };
@@ -3719,6 +3804,16 @@ class WatershedPanel extends HTMLElement {
     // zones: coloured by live status in view mode
     const running = {}; for (const z of ((this._data && this._data.zones) || [])) running[z.zone] = !!z.is_running;
     const fitS = this._anim && this._anim.autofit ? this._anim.S : null;   // Auto-fit draws those zones itself
+    let hatched = false;
+    for (const h of this._map.heads) {
+      if (h.zone != null || !h.area || h.area.length < 3) continue;
+      const sel = h.id === this._selHead; hatched = true;
+      const shape = L.polygon(h.area.map((p) => [p.lat, p.lng]), { color: "#a9b6c0", weight: sel ? 3 : 1.5, dashArray: "5 4",
+        fillColor: "url(#ws-hatch)", fillOpacity: 1, interactive: !meas }).addTo(this._lZones);
+      if (!meas) shape.bindTooltip("No zone number yet \u2014 pick one for this head in Map editor \u2192 Heads", { sticky: true });
+      if (!meas && !busy) shape.on("click", (ev) => { L.DomEvent.stop(ev); this._selectHead(h); this._selZone = null; this._redraw(); this._renderMapToolbar(); this._renderZoneInfo(); });
+    }
+    if (hatched) this._hatchDefs();
     for (const [zn, poly] of Object.entries(this._map.zones)) {
       if (!poly || poly.length < 2) continue;
       const n = parseInt(zn, 10), sel = n === this._selZone, on = running[n];
@@ -3904,18 +3999,30 @@ class WatershedPanel extends HTMLElement {
     ev.preventDefault(); this._deleteHead(this._selHeadObj());
   }
 
+  /* The diagonal hatch an unnumbered head's area is filled with. Leaflet draws every
+     shape into one <svg> in the overlay pane; the pattern lives in that svg's <defs>. */
+  _hatchDefs() {
+    const svg = this._lmap && this._lmap.getPanes().overlayPane.querySelector("svg");
+    if (!svg || svg.querySelector("#ws-hatch")) return;
+    const NS = "http://www.w3.org/2000/svg", defs = document.createElementNS(NS, "defs");
+    defs.innerHTML = '<pattern id="ws-hatch" patternUnits="userSpaceOnUse" width="9" height="9" patternTransform="rotate(45)">' +
+      '<rect width="9" height="9" fill="#a9b6c0" fill-opacity="0.08"/><line x1="0" y1="0" x2="0" y2="9" stroke="#a9b6c0" stroke-width="3" stroke-opacity="0.45"/></pattern>';
+    svg.insertBefore(defs, svg.firstChild);
+  }
+
   /* Assign (or swap) a zone number for the selected head. Zone shapes follow their heads. */
   _assignZone(n) {
     const H = this._selHeadObj(); if (!H) return;
     const zones = this._map.zones, old = H.zone;
     if (n === old) return;
-    if (n == null) { if (old != null) delete zones[old]; H.zone = null; this._selZone = null; }
+    // a head's ground follows it: numbered heads keep it in zones[n], an unnumbered head keeps it as h.area
+    if (n == null) { if (old != null) { if (zones[old] && zones[old].length > 2) H.area = zones[old]; delete zones[old]; } H.zone = null; this._selZone = null; }
     else {
       const other = this._map.heads.find((x) => x.zone === n && x.id !== H.id);
-      const polyH = old != null ? zones[old] : undefined, polyO = zones[n];
-      delete zones[n]; if (old != null) delete zones[old];
-      if (polyH) zones[n] = polyH;
-      if (other) { other.zone = old; if (old != null && polyO) zones[old] = polyO; }
+      const polyH = old != null ? zones[old] : H.area, polyO = zones[n];
+      delete zones[n]; if (old != null) delete zones[old]; delete H.area;
+      if (polyH && polyH.length > 2) zones[n] = polyH;
+      if (other) { other.zone = old; if (polyO && polyO.length > 2) { if (old != null) zones[old] = polyO; else other.area = polyO; } }
       H.zone = n; this._selZone = n;
     }
     this._dirty = true; this._redraw(); this._renderMapToolbar();
@@ -3956,17 +4063,19 @@ class WatershedPanel extends HTMLElement {
   /* ---------- Check coverage: measure the zones as they are now ---------- */
   _checkCoverage() {
     if (!this._lmap) return;
-    const say = (t) => { const e = this.shadowRoot.getElementById("hint"); if (e) e.textContent = t; };
+    const say = (t) => { const e = this.shadowRoot.getElementById("hint"); if (e) e.textContent = this._touchWords(t); };
     if (!(this._map.boundaries || []).some((b) => b.points && b.points.length >= 3)) { say("Check coverage measures your yard areas \u2014 outline at least one under Yard areas first."); return; }
-    const list = Object.entries(this._map.zones).filter(([, z]) => z && z.length >= 3).map(([n, z]) => ({ n: +n, z })).sort((a, b) => a.n - b.n).slice(0, 16);
+    // an unnumbered head still waters its (hatched) area, so it counts here too
+    const list = Object.entries(this._map.zones).filter(([, z]) => z && z.length >= 3).map(([n, z]) => ({ n: +n, z })).sort((a, b) => a.n - b.n)
+      .concat((this._map.heads || []).filter((h) => h.zone == null && h.area && h.area.length >= 3).map((h) => ({ n: null, z: h.area, head: h }))).slice(0, 16);
     if (!list.length) { say("There are no zone shapes on the map to check yet."); return; }
     const G = this._yardGrid([]), mask = new Uint16Array(G.W * G.H);
     list.forEach((it, i) => G.rast(G.ft(it.z), (c) => { mask[c] |= 1 << i; }));
     const bits = (m) => { let k = 0; while (m) { m &= m - 1; k++; } return k; };
     const a = G.g * G.g, pairs = new Map(), off = new Array(list.length).fill(0), past = new Array(list.length).fill(0);
     // every placed head with its throw; each zone's own head
-    const hs = (this._map.heads || []).map((h) => ({ ...this._toFeet(h.lat, h.lng), R: this._headReach(h).ft, zone: h.zone }));
-    const own = list.map((it) => hs.find((h) => h.zone === it.n) || null);
+    const hs = (this._map.heads || []).map((h) => ({ ...this._toFeet(h.lat, h.lng), R: this._headReach(h).ft, zone: h.zone, id: h.id }));
+    const own = list.map((it) => hs.find((h) => (it.head ? h.id === it.head.id : h.zone === it.n)) || null);
     let lawn = 0, wet = 0, dbl = 0, obs = 0, far = 0;
     for (let c = 0; c < mask.length; c++) {
       const m = mask[c], y = G.yard[c], k = m ? bits(m) : 0;
@@ -4004,7 +4113,7 @@ class WatershedPanel extends HTMLElement {
   _afDriftVal() { return typeof this._afDrift === "number" ? this._afDrift : 2; }
   _autoFit(onlyZone) {
     if (!this._lmap || (this._anim && this._anim.autofit)) return;
-    const say = (t) => { const e = this.shadowRoot.getElementById("hint"); if (e) e.textContent = t; };
+    const say = (t) => { const e = this.shadowRoot.getElementById("hint"); if (e) e.textContent = this._touchWords(t); };
     const pieces = (this._map.boundaries || []).filter((b) => b.points && b.points.length >= 3);
     if (!pieces.length) { say("Auto-fit fills your yard areas — outline at least one under Yard areas first."); return; }
     const withShape = this._map.heads.filter((h) => h.zone != null && this._ctrlShape(h));
@@ -4170,13 +4279,13 @@ class WatershedPanel extends HTMLElement {
     el.className = "afrep";
     if (r.kind === "coverage") {
       const dot = (c) => `<i class="sw" style="background:${c}"></i>`;
-      const obsT = r.obs || 0;
+      const obsT = r.obs || 0, zl = (n) => (n == null ? "unnumbered head" : "zone " + n);
       el.innerHTML = `<div class="st"><span><b>Coverage of your zones as drawn</b></span>
         <span>Lawn watered <b>${pct}%</b> <span class="m">(${sq(r.wet)} of ${sq(r.lawn)})</span></span>
         <span>${dot("#e65050")}Dry lawn <b>${sq(r.lawn - r.wet)}</b>${r.far >= 1 ? ` <span class="m">(${sq(r.far)} of it out of every head's reach)</span>` : ""}</span>
-        <span class="${r.dbl >= 50 ? "bad" : ""}">${dot("#f0b43c")}Overlap <b>${sq(r.dbl)}</b>${r.top.length ? ` <span class="m">(${r.top.map((t) => `zones ${t.a} & ${t.b}: ${Math.round(t.v)}`).join(", ")})</span>` : ""}</span>
-        <span class="${offTot >= 25 ? "bad" : ""}">${dot("#aa6ee6")}Off the yard <b>${sq(offTot + obsT)}</b>${worst.length ? ` <span class="m">(${worst.map((o) => "zone " + o.zone + ": " + Math.round(o.off)).join(", ")}${obsT >= 10 ? ", on obstacles: " + Math.round(obsT) : ""})</span>` : ""}</span>
-        ${(() => { const pz = (r.per || []).filter((p) => p.past >= 1); return pz.length ? `<span class="bad">Past its head's throw <b>${sq(pz.reduce((t, p) => t + p.past, 0))}</b> <span class="m">(${pz.map((p) => "zone " + p.zone + ": " + Math.round(p.past)).join(", ")})</span></span>` : ""; })()}
+        <span class="${r.dbl >= 50 ? "bad" : ""}">${dot("#f0b43c")}Overlap <b>${sq(r.dbl)}</b>${r.top.length ? ` <span class="m">(${r.top.map((t) => `${t.a == null || t.b == null ? zl(t.a) + " & " + zl(t.b) : `zones ${t.a} & ${t.b}`}: ${Math.round(t.v)}`).join(", ")})</span>` : ""}</span>
+        <span class="${offTot >= 25 ? "bad" : ""}">${dot("#aa6ee6")}Off the yard <b>${sq(offTot + obsT)}</b>${worst.length ? ` <span class="m">(${worst.map((o) => zl(o.zone) + ": " + Math.round(o.off)).join(", ")}${obsT >= 10 ? ", on obstacles: " + Math.round(obsT) : ""})</span>` : ""}</span>
+        ${(() => { const pz = (r.per || []).filter((p) => p.past >= 1); return pz.length ? `<span class="bad">Past its head's throw <b>${sq(pz.reduce((t, p) => t + p.past, 0))}</b> <span class="m">(${pz.map((p) => zl(p.zone) + ": " + Math.round(p.past)).join(", ")})</span></span>` : ""; })()}
         ${r.stale ? `<span class="bad">Zones have changed since \u2014 check again.</span>` : ""}
         </div><div class="act"><button class="b" id="afclose" title="Hide" aria-label="Hide">\u00d7</button></div>`;
       el.querySelector("#afclose").addEventListener("click", () => { this._afReport = null; this._clearCoverage(); this._renderAfReport(); });
@@ -4239,17 +4348,46 @@ class WatershedPanel extends HTMLElement {
     const ov = this._settings().seamOverlap, ws = method === "watershed"
       ? ALR.layout(all.filter((j) => !j.inObstacle && !j.offLawn), obstacles, { overlap: ov == null ? 0.5 : +ov }).polys : null;
     for (const h of all) {
-      if (h.zone == null) continue;                       // unassigned: still blocks neighbours, gets no zone
+      if (h.zone == null) {                               // unassigned: keeps its ground, drawn hatched until it gets a number
+        const poly = ws ? (ws[h.id] || []) : (h.inObstacle || h.offLawn ? [] : AL.zoneFor(h, all.filter((j) => !j.inObstacle), h.piece || null, obstacles));
+        if (poly.length > 2) h.src.area = poly.map((p) => this._toLatLng(p.x, p.y)); else delete h.src.area;
+        continue;
+      }
+      delete h.src.area;
       if (h.inObstacle) { zones[h.zone] = []; notes.push(`zone ${h.zone} is inside an obstacle`); continue; }
       if (h.offLawn) { zones[h.zone] = []; notes.push(`zone ${h.zone}'s head is more than 3 ft outside every yard area`); continue; }
       const poly = ws ? (ws[h.id] || []) : AL.zoneFor(h, all.filter((j) => !j.inObstacle), h.piece || null, obstacles);
       zones[h.zone] = poly.map((p) => this._toLatLng(p.x, p.y));
     }
     const un = all.filter((h) => h.zone == null).length;
-    if (un) notes.push(`${un} head${un > 1 ? "s have" : " has"} no zone number yet (assign to generate)`);
+    if (un) notes.push(`${un} head${un > 1 ? "s have" : " has"} no zone number yet; ${un > 1 ? "their areas are" : "its area is"} hatched until you pick one`);
     this._map.zones = zones; this._dirty = true; this._zoneTool = "points"; this._redraw();
-    this._animateBuild();
-    if (notes.length) { const h = this.shadowRoot.getElementById("hint"); if (h) h.textContent = "Auto-layout: " + notes.join("; ") + "."; }
+    this._animateBuild(); this._renderMapToolbar();
+    if (notes.length) { this._hintNote = "Auto-layout: " + notes.join("; ") + "."; this._setHint(); }
+  }
+
+  /* Plain-words help for the editor's current tool (tooltips never show on a touch screen). */
+  _toolHelp() {
+    const T = {
+      areas: [["Yard area", "the lawn to water. Click around its edge, then Finish area. A yard in separate pieces gets one area per piece."],
+        ["Points", "drag one to move it; double-click one to delete it."]],
+      obstacles: [["Obstacle", "somewhere spray should stay off: the house, beds, a patio. Zones are kept off them."],
+        ["Type", "only changes the colour, so the map is easy to read."]],
+      heads: [["Place", "click the map where a sprinkler head is, then pick its zone number: the one the controller uses for it."],
+        ["Select / move", "click a head to drag it or change its zone. A head with no number shows as ? and its area is hatched."],
+        ["Orient", "turn the controller's stored outline for this zone until it lines up with the yard."],
+        ["Reference points", "fixed spots such as a house corner, used by Locate\u2026 to pin a head down with a tape measure."],
+        ["Reach", "leave it blank. Every head throws the same distance, set by water pressure in Settings; set it only for a head with a flow restrictor."]],
+      zones: [["Auto-layout", "splits the lawn between your heads. Each spot goes to the head that reaches it without crossing another head's ground."],
+        ["Split", "watershed is the current method; rays is the older one, kept for comparison."],
+        ["Edge overlap", "how far each zone sprays past the edge it shares with a neighbour. Heads land within about a foot of their aim, so a little overlap stops dry streaks."],
+        ["Auto-fit", "turns each zone's stored controller shape until the zones fill the yard. \u201cHeads may move\u201d lets it nudge heads too."],
+        ["Check coverage", "shades dry lawn red, lawn watered twice amber and spray off the yard violet."],
+        ["Profile", "a saved set of zone shapes, for example a summer and a spring layout."]],
+    };
+    for (const k of Object.keys(T)) T[k].push(["Keyboard", "Tab to the map, move it with the arrow keys and press Enter to add a point at the cross" + (k === "heads" ? " (with Select / move, Enter moves the selected head there)." : ".")]);
+    if (window.matchMedia && matchMedia("(pointer:coarse)").matches) for (const k of Object.keys(T)) T[k].pop();
+    return `<dl>${(T[this._sub] || []).map(([k, v]) => `<div><dt>${k}</dt><dd>${this._touchWords(v)}</dd></div>`).join("")}</dl>`;
   }
 
   _renderMapToolbar() {
@@ -4297,27 +4435,28 @@ class WatershedPanel extends HTMLElement {
         ${this._ctrlShape(sh) ? `<span class="seg"><button data-zt="fit" class="${this._zoneTool === "fit" ? "on" : ""}">Fit shape</button><button data-zt="points" class="${this._zoneTool === "points" ? "on" : ""}">Edit points</button></span>
         ${this._zoneTool === "fit" ? `<button id="flipdir">${sh.reverse ? "Sweep: reversed" : "Sweep: normal"}</button>` : ""}` : ""}
         <span class="lbl" style="margin-left:8px">All zones</span>
+        <button id="auto" class="prim" ${assigned.length ? "" : "disabled"} title="draw each zone as the area its head reaches before a neighbour's, the yard edge or an obstacle">Auto-layout</button>
         ${this._anim && this._anim.autofit ? `<button id="afstop" class="on">Stop auto-fit</button>`
           : `<button id="autofit" ${assigned.some((h) => this._ctrlShape(h)) ? "" : "disabled"} title="Turn each head's stored controller shape until the zones fill your yard and fit against each other">Auto-fit</button>
         ${sh && sh.zone != null && this._ctrlShape(sh) ? `<button id="autofit1" title="Fit only this zone, against the others as they are">Auto-fit zone ${sh.zone}</button>` : ""}
         <select id="afdrift" title="How far Auto-fit may move each head from where you placed it">${[[0, "Heads stay put"], [2, "Heads may move 2 ft"], [5, "Heads may move 5 ft"], [10, "Heads may move 10 ft"]]
           .map(([v, l]) => `<option value="${v}" ${v === this._afDriftVal() ? "selected" : ""}>${l}</option>`).join("")}</select>`}
-        <button id="covchk" ${Object.values(this._map.zones).some((z) => z && z.length >= 3) ? "" : "disabled"} title="measure gaps, overlap and spray off the yard for the zones as drawn">Check coverage</button>
+        <button id="covchk" ${Object.values(this._map.zones).some((z) => z && z.length >= 3) || this._map.heads.some((h) => h.zone == null && h.area && h.area.length >= 3) ? "" : "disabled"} title="measure gaps, overlap and spray off the yard for the zones as drawn">Check coverage</button>
         <button id="loadall" ${assigned.some((h) => this._ctrlShape(h)) ? "" : "disabled"} title="place every numbered head's stored controller outline on the map, as oriented now">Load controller shapes</button>
-        <button id="auto" ${assigned.length ? "" : "disabled"} title="draw each zone as the area its head reaches before a neighbour's, the yard edge or an obstacle">Auto-layout</button>
         <select id="almethod" title="How Auto-layout divides the yard. Watershed labels every 3 in square of lawn with the head that reaches it most easily, then outlines each head's squares. Rays looks out along directions from each head.">
-          <option value="watershed" ${this._settings().layoutMethod !== "rays" ? "selected" : ""}>Method: watershed</option>
-          <option value="rays" ${this._settings().layoutMethod === "rays" ? "selected" : ""}>Method: rays</option></select>
+          <option value="watershed" ${this._settings().layoutMethod !== "rays" ? "selected" : ""}>Split: watershed (best)</option>
+          <option value="rays" ${this._settings().layoutMethod === "rays" ? "selected" : ""}>Split: rays (older)</option></select>
         ${(() => { const ov = this._settings().seamOverlap == null ? 0.5 : +this._settings().seamOverlap, rays = this._settings().layoutMethod === "rays";
           return `<select id="alov" ${rays ? "disabled" : ""} title="${rays ? "Seam overlap is for the watershed method." : "How far each zone sprays past the line where it meets a neighbour. Heads land within about a foot of where they aim, so some overlap stops dry streaks along the seams. Only where the head can actually reach and see."}">
-            ${[[0, "minimal"], [0.5, "6 in"], [1, "1 ft"], [1.5, "1.5 ft"]].map(([v, l]) => `<option value="${v}" ${Math.abs(v - ov) < 1e-6 ? "selected" : ""}>Seam overlap: ${l}</option>`).join("")}</select>`; })()}
+            ${[[0, "minimal"], [0.5, "6 in"], [1, "1 ft"], [1.5, "1.5 ft"]].map(([v, l]) => `<option value="${v}" ${Math.abs(v - ov) < 1e-6 ? "selected" : ""}>Edge overlap: ${l}</option>`).join("")}</select>`; })()}
         <select id="profsel" title="load a saved set of zone shapes"><option value="">Profile: ${this._esc(this._activeName())}</option>${(this._map.profiles || []).map((p) => `<option value="${p.id}">Load: ${this._esc(p.name)}</option>`).join("")}</select>`;
     }
     tb.innerHTML = `<div class="tools"><span class="lbl">Editing:</span><span class="seg">${seg("areas", "Yard areas")}${seg("obstacles", "Obstacles")}${seg("heads", "Heads")}${seg("zones", "Zones")}</span>
-        <span class="spacer"></span>${saveBtn}</div>
-      <div class="tools sub">${row2}</div>`;
+        <span class="spacer"></span><button id="tbhelp" class="${this._tbHelp ? "on" : ""}" aria-expanded="${this._tbHelp ? "true" : "false"}">? Help</button>${saveBtn}</div>
+      <div class="tools sub">${row2}</div>${this._tbHelp ? `<div class="tbhelp">${this._toolHelp()}</div>` : ""}`;
     const on = (id, fn) => { const el = tb.querySelector("#" + id); if (el) el.addEventListener(el.tagName === "SELECT" ? "change" : "click", () => fn(el)); };
-    tb.querySelectorAll("[data-sub]").forEach((b) => b.addEventListener("click", () => { this._finishShape(true); this._sub = b.dataset.sub; this._applyMode(); this._renderMapToolbar(); this._redraw(); }));
+    on("tbhelp", () => { this._tbHelp = !this._tbHelp; this._renderMapToolbar(); });
+    tb.querySelectorAll("[data-sub]").forEach((b) => b.addEventListener("click", () => { this._hintNote = null; this._finishShape(true); this._sub = b.dataset.sub; this._applyMode(); this._renderMapToolbar(); this._redraw(); }));
     tb.querySelectorAll("[data-zt]").forEach((b) => b.addEventListener("click", () => { this._zoneTool = b.dataset.zt; this._renderMapToolbar(); this._redraw(); }));
     tb.querySelectorAll("[data-ht]").forEach((b) => b.addEventListener("click", () => { this._headTool = b.dataset.ht; this._applyMode(); this._renderMapToolbar(); this._redraw(); }));
     on("save", () => this._saveMap());
@@ -4350,6 +4489,7 @@ class WatershedPanel extends HTMLElement {
   }
   _setHint() {
     const h = this.shadowRoot.getElementById("hint"); if (!h) return;
+    if (this._hintNote && this._edit) { h.textContent = this._hintNote; return; }   // a result note stays until the next edit
     const sh = this._selHeadObj();
     if (!this._edit) return;
     const z = this._selZone != null ? "zone " + this._selZone : null;
@@ -4364,7 +4504,13 @@ class WatershedPanel extends HTMLElement {
     };
     let t = map[this._mode] || "";
     if (sh && sh.zone == null && this._sub === "heads" && this._headTool !== "place") t = "This head has no zone number — pick one in the Zone menu. " + t;
-    h.textContent = t;
+    h.textContent = this._touchWords(t);
+  }
+  /* Hints are written for a mouse; on a touch screen say tap, and drop keyboard-only tips. */
+  _touchWords(t) {
+    if (!t || !(window.matchMedia && matchMedia("(pointer:coarse)").matches)) return t;
+    return t.replace(/ \(or the Delete key\)/g, "").replace(/[Dd]ouble-click/g, (m) => (m[0] === "D" ? "Double-tap" : "double-tap"))
+      .replace(/\b([Cc])lick(s|ing|ed)?\b/g, (m, c, e) => (c === "C" ? "T" : "t") + "ap" + (e === "ing" ? "ping" : e === "ed" ? "ped" : e || ""));
   }
   _esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 }

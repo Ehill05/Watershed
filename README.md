@@ -133,9 +133,11 @@ and a Stop all button, plus a Held chip when a condition is holding watering.
   editor flags heads the controller reports as having one). Check coverage tells dry
   lawn no head can reach apart from dry lawn a zone could cover, and flags any zone
   drawn past its head's throw. With watershed,
-  *Seam overlap* (minimal / 6 in / 1 ft / 1.5 ft; default 6 in) makes each zone spray
+  *Edge overlap* (minimal / 6 in / 1 ft / 1.5 ft; default 6 in) makes each zone spray
   that far past the line where it meets a neighbour, where its head can reach and see,
-  to absorb the roughly foot-wide scatter of where heads land. Both are checked
+  to absorb the roughly foot-wide scatter of where heads land. A head with no zone
+  number yet keeps its ground, drawn hatched; giving it a number turns that area into
+  its zone. Both methods are checked
   by a randomized test battery (`tests/js/layout_battery.js`), and **orient each
   head** (drag a handle to the real direction its stream points at startup) so the
   map frame can later be registered to the controller's angle-zero. Mark **no-spray

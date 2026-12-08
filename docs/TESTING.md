@@ -49,7 +49,7 @@ Checked items were confirmed from the Home Assistant log of Dec 7, 2026.
 - [ ] Settings tab → Master backup says it has been taken. Download a copy and keep it.
 
 ### Panel behaviour
-- [ ] Tabs are Yard, Zones, Plan, Restrictions, Map editor, Settings, left-aligned,
+- [ ] Tabs are Yard, Zones, Plan, Restrictions, Conditions, Map editor, Settings, left-aligned,
       and the tab row doesn't move as you switch tabs.
 - [ ] Header shows Idle, and Stop all is dimmed.
 - [ ] Zones: each tile shows the right shape. Full-circle heads say nothing extra;
@@ -61,6 +61,13 @@ Checked items were confirmed from the Home Assistant log of Dec 7, 2026.
       distance units are off. Tell me which.
 - [ ] Leave the Zones tab open for a minute: nothing jumps or flickers when it
       refreshes (every 10 s).
+- [ ] Switch Home Assistant between light and dark (your profile → Theme): the panel
+      follows. Settings → Appearance can pin it to Dark or Light.
+- [ ] On a phone: the HA menu button opens HA's sidebar, Layers folds the map options
+      into one button, the arrow at the end of the tabs scrolls to more pages, and the
+      map note's × closes it.
+- [ ] Change a setting and don't save: an "Unsaved changes" bar stays in view, and
+      leaving the page asks first.
 
 ### Restrictions
 - [ ] Restrictions → "Start from a template…" → **Basic town template**.
@@ -118,7 +125,7 @@ the controller wasn't changed.
       located heads; Done, reload the page: the offset is kept for that source only.
 
 ### Auto-layout
-- [ ] Map editor → Zones: Method shows *watershed*. Auto-layout: every zone fills its
+- [ ] Map editor → Zones: Split shows *watershed (best)*. Auto-layout: every zone fills its
       share of the lawn up to its head's reach, neighbours meet with a thin overlap and
       no dry slivers, and Check coverage shows dry lawn only where no head reaches.
 - [ ] With every head's Reach blank, the Throw circles layer shows the same circle on
@@ -128,9 +135,12 @@ the controller wasn't changed.
 - [ ] Select a zone in Zones: its Auto-layout outline is shown (Fit shape is a click away).
 - [ ] Raise one head's Reach (Heads → Reach) and Auto-layout again: that zone grows,
       its neighbours shrink, nothing else changes.
-- [ ] Switch Method to *rays*, Auto-layout, compare; switch back. The choice is kept
+- [ ] Switch Split to *rays (older)*, Auto-layout, compare; switch back. The choice is kept
       after a reload.
-- [ ] Seam overlap: try minimal and 1 ft. At 1 ft, neighbouring zones visibly overlap
+- [ ] Leave one head with no zone number and Auto-layout: its area is hatched grey,
+      the note above the map says so, and Check coverage counts it ("unnumbered head").
+      Give it a number: the hatched area becomes that zone.
+- [ ] Edge overlap: try minimal and 1 ft. At 1 ft, neighbouring zones visibly overlap
       by about a foot along each seam, but never past the lawn edge, into a building or
       past a head's reach.
 - [ ] In spring, after watching real runs: if seams show dry streaks, raise Seam
