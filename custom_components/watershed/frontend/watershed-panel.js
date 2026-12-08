@@ -24,7 +24,7 @@ const DEMO_DWELL = 6;        // seconds of demo time each zone waters
 const DEMO_PASSES = 2;       // passes shown per zone in the demo
 const FT_PER_M = 3.28084, M_PER_DEG = 111320;
 const OBSTACLE_TYPES = { house: "#8892a0", bed: "#7a9a5a", patio: "#b6a06a", other: "#9a7db0" };
-const DEFAULT_SETTINGS = { hideSchedules: false, shapeCCW: false, throwMode: "psi", psi: 60, throwFt: 30, layers: { heads: true, zones: true, areas: true, obstacles: true } };
+const DEFAULT_SETTINGS = { hideSchedules: false, shapeCCW: false, throwMode: "psi", psi: 60, throwFt: 30, layers: { heads: true, zones: true, areas: true, obstacles: true, throw: false } };
 const DEFAULT_SCHED = { period: "week", windows: [{ start: "04:00", end: "07:00" }], allowed: { rule: "all", weekdays: [], interval: 1, anchor: null }, zones: {} };
 const RULE_LABELS = [["all", "Every allowed day"], ["odd", "Odd calendar days"], ["even", "Even calendar days"], ["weekdays", "Specific weekdays"], ["interval", "Every N days"]];
 const PRETTY = { grass_cool_weather: "Cool-season grass", grass_warm_weather: "Warm-season grass", sun_all: "Full sun", sun_partial: "Partial sun", sun_shade: "Shade" };
@@ -2761,7 +2761,7 @@ class WatershedPanel extends HTMLElement {
     const ly = this._settings().layers, base = this._sat().layer || "osm", srcs = this._allSources(), cmp = this._cmp || {};
     const chip = (k, l) => `<button class="chip ${ly[k] ? "on" : ""}" data-ly="${k}">${ly[k] ? "✓ " : ""}${l}</button>`;
     // two groups that wrap as whole units, never mid-group
-    el.innerHTML = `<span class="grp"><span>Show</span>${chip("zones", "Zones")}${chip("heads", "Heads")}${chip("areas", "Yard areas")}${chip("obstacles", "Obstacles")}</span>
+    el.innerHTML = `<span class="grp"><span>Show</span>${chip("zones", "Zones")}${chip("heads", "Heads")}${chip("areas", "Yard areas")}${chip("obstacles", "Obstacles")}${chip("throw", "Throw circles")}</span>
       <span class="grp"><span>Map</span>
       ${srcs.map((x) => `<button class="chip ${base === x.id ? "on" : ""}" data-base="${x.id}">${this._esc(x.short || x.name)}</button>`).join("")}
       ${this._edit && base !== "osm" ? `<button class="chip" id="alignbtn" title="Drag the photo to line it up with located heads and reference points">Line up photo…</button>` : ""}</span>
@@ -2775,7 +2775,7 @@ class WatershedPanel extends HTMLElement {
   }
   _applyLayers() {
     const m = this._lmap; if (!m) return; const ly = this._settings().layers;
-    for (const [k, g] of [["heads", this._lHeads], ["zones", this._lZones], ["areas", this._lBound], ["obstacles", this._lObstacles]]) {
+    for (const [k, g] of [["heads", this._lHeads], ["zones", this._lZones], ["areas", this._lBound], ["obstacles", this._lObstacles], ["throw", this._lThrow]]) {
       if (ly[k] && !m.hasLayer(g)) g.addTo(m); else if (!ly[k] && m.hasLayer(g)) m.removeLayer(g);
     }
   }
@@ -2791,7 +2791,7 @@ class WatershedPanel extends HTMLElement {
     this._bases = null; this._buildBases();
     map.on("zoomanim", (ev) => this._applyOffset(ev.zoom));
     map.on("zoomend", () => this._applyOffset());
-    this._lBound = L.layerGroup(); this._lObstacles = L.layerGroup(); this._lZones = L.layerGroup(); this._lHeads = L.layerGroup();
+    this._lBound = L.layerGroup(); this._lObstacles = L.layerGroup(); this._lZones = L.layerGroup(); this._lHeads = L.layerGroup(); this._lThrow = L.layerGroup();
     this._lRing = L.layerGroup().addTo(map);
     this._lAnim = L.layerGroup().addTo(map);
     L.control.scale({ imperial: true, metric: false, maxWidth: 160, position: "bottomleft" }).addTo(map);
@@ -3099,6 +3099,15 @@ class WatershedPanel extends HTMLElement {
       this._clearCoverage(); if (this._afReport && this._afReport.kind === "coverage") { this._afReport.stale = true; this._renderAfReport(); }
     }
     this._lHeads.clearLayers(); this._lBound.clearLayers(); this._lZones.clearLayers(); this._lObstacles.clearLayers(); this._lRing.clearLayers();
+    // full throw of every numbered head (its Reach: your figure, its controller shape, or the maximum throw)
+    if (this._lThrow) {
+      this._lThrow.clearLayers();
+      for (const h of this._map.heads) {
+        const r = this._headReach(h), sel = this._selHead === h.id;
+        L.circle([h.lat, h.lng], { radius: r.ft / FT_PER_M, color: h.zone == null ? "#8a96a0" : "#E0A33C", weight: sel ? 2 : 1.25, opacity: sel ? 0.95 : 0.7, dashArray: r.from === "max" ? "5 5" : null, fill: true, fillOpacity: sel ? 0.06 : 0.03, interactive: false })
+          .bindTooltip(`${h.zone != null ? "Zone " + h.zone + ": " : ""}${r.ft.toFixed(1)} ft (${r.from === "set" ? "your reach" : r.from === "controller" ? "controller shape" : "max throw"})`, { sticky: true }).addTo(this._lThrow);
+      }
+    }
     this._zonePolys = {}; this._headMk = {}; if (this._lAnim && !(this._anim && this._anim.demo)) this._lAnim.clearLayers();
     // while an animation or Auto-fit runs, or the ruler is out, draw no edit handles
     const busy = !!(this._anim && (this._anim.build || this._anim.autofit)), meas = !!this._measuring;
@@ -3702,7 +3711,7 @@ class WatershedPanel extends HTMLElement {
     const rch = tb.querySelector("#reach"); if (rch) rch.addEventListener("change", () => {
       const h = this._selHeadObj(); if (!h) return; const v = parseFloat(rch.value);
       if (v >= 5 && v <= 45) h.reachFt = v; else delete h.reachFt;
-      this._dirty = true; this._renderMapToolbar();
+      this._dirty = true; this._renderMapToolbar(); this._redraw();
     });
     on("zonesel", (el) => { const n = parseInt(el.value, 10); if (isNaN(n)) return; this._selectHead(this._map.heads.find((h) => h.zone === n)); this._renderMapToolbar(); this._redraw(); });
     on("auto", () => this._autoLayout());
