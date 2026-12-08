@@ -18,6 +18,12 @@ const yards = [
   ["house + garage L, three heads at the corner", [{x:0,y:0},{x:120,y:0},{x:120,y:90},{x:0,y:90}],
     [[{x:40,y:45},{x:75,y:45},{x:75,y:90},{x:40,y:90}], [{x:75,y:60},{x:100,y:60},{x:100,y:90},{x:75,y:90}]],
     [{id:"1",x:77,y:57,maxR:30},{id:"2",x:72,y:42,maxR:26},{id:"3",x:103,y:58,maxR:32},{id:"8",x:102,y:88,maxR:20},{id:"4",x:20,y:20,maxR:34},{id:"5",x:38,y:70,maxR:22},{id:"6",x:110,y:15,maxR:30},{id:"7",x:60,y:12,maxR:28}]],
+  // a wedge of lawn between a deck and the house corner, three heads round it: the
+  // corner where a zone once overlapped its neighbour in a whole triangle
+  (() => { const rot = (pts, a, cx, cy) => pts.map(([x, y]) => ({ x: cx + (x - cx) * Math.cos(a) - (y - cy) * Math.sin(a), y: cy + (x - cx) * Math.sin(a) + (y - cy) * Math.cos(a) }));
+    return ["deck beside the house corner", [{x:0,y:0},{x:110,y:0},{x:110,y:80},{x:0,y:80}],
+      [rot([[62,0],[110,0],[110,8],[80,8],[80,30],[62,30]], 0.35, 62, 30), rot([[38,22],[58,22],[58,38],[38,38]], 0.35, 62, 30)],
+      [{id:"1",x:22,y:40,maxR:26},{id:"2",x:64,y:58,maxR:28},{id:"3",x:88,y:36,maxR:26}]]; })(),
 ];
 let fails = 0; const methods = ["raster", "rays"];
 for (const [name, yard, obs, heads] of yards) for (const m of methods) {
@@ -30,7 +36,7 @@ for (const [name, yard, obs, heads] of yards) for (const m of methods) {
     const R0 = h.maxR; let prevA = null, prevN = null;
     for (let R = 12; R <= 38; R += 1) {
       h.maxR = R; const P = runMethod(m, Y), q = measure(Y, P);
-      for (const k of ["gapPct", "dryBlob", "spillBlob"]) worst[k] = Math.max(worst[k], q[k]);
+      for (const k of ["gapPct", "dryBlob", "spillBlob", "thickBlob"]) worst[k] = Math.max(worst[k], q[k]);
       if (!q.simple || !q.cap || !q.own || q.lostHeads) bad.push(`${h.id}@${R}`);
       const a = area(P[h.id] || []), nb = Y.heads.filter((o) => o !== h).reduce((s, o) => s + area(P[o.id] || []), 0);
       if (prevA != null && (a < prevA * 0.99 - 1 || nb > prevN * 1.01 + 1)) monotone = false;
@@ -38,8 +44,8 @@ for (const [name, yard, obs, heads] of yards) for (const m of methods) {
     }
     h.maxR = R0;
   }
-  const ok = worst.dryBlob <= 1 && worst.spillBlob <= 1 && worst.gapPct <= 0.5 && !bad.length;
+  const ok = worst.dryBlob <= 1 && worst.spillBlob <= 1 && worst.gapPct <= 0.5 && worst.thickBlob <= 2 && !bad.length;
   if (!ok && m === methods[0]) fails++;
-  console.log(`${ok ? "PASS" : "FAIL"} ${m.padEnd(6)} ${name}: uncovered ${r.gapPct.toFixed(3)}% (sweep worst ${worst.gapPct.toFixed(3)}%), dry spot ${worst.dryBlob.toFixed(2)} sq ft, overspray ${worst.spillBlob.toFixed(2)} sq ft, overlap ${r.dblPct.toFixed(1)}%, zone grows/neighbours shrink with reach: ${monotone ? "yes" : "NO"}${bad.length ? ", broken at " + bad.slice(0, 6).join(" ") : ""}`);
+  console.log(`${ok ? "PASS" : "FAIL"} ${m.padEnd(6)} ${name}: uncovered ${r.gapPct.toFixed(3)}% (sweep worst ${worst.gapPct.toFixed(3)}%), dry spot ${worst.dryBlob.toFixed(2)} sq ft, overspray ${worst.spillBlob.toFixed(2)} sq ft, patch watered twice ${worst.thickBlob.toFixed(2)} sq ft, overlap ${r.dblPct.toFixed(1)}%, zone grows/neighbours shrink with reach: ${monotone ? "yes" : "NO"}${bad.length ? ", broken at " + bad.slice(0, 6).join(" ") : ""}`);
 }
 process.exit(fails ? 1 : 0);

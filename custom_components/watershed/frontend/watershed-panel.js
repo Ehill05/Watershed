@@ -481,10 +481,10 @@ const ALR = {
     for (let pass = 0; pass < 2; pass++) { if (!smooth()) break; }
     for (let pass = 0; pass < 3; pass++) { if (!fixIslands()) break; }
     // 5. convert each region to one distance per direction, then to the point cap
-    const polys = {};
+    let polys = {};
     const labelAt = (x, y) => { const i = Math.floor((x - x0) / g), j = Math.floor((y - y0) / g); return (i < 0 || j < 0 || i >= W || j >= H) ? -1 : lab[j * W + i]; };
     const STEPS = 1440, TAU = 2 * Math.PI, pad = g * 0.71, ov = Math.max(0, Math.min(3, +opt.overlap || 0));
-    live.forEach((h, k) => {
+    const outline = (h, k) => {
       // farthest edge of the head's own pixels in each direction bin; a pixel counts in
       // every bin its footprint touches, so the outline can never cut a corner off one
       const R = h.maxR || MAX_THROW_FT, pix = [], far = new Float64Array(STEPS);
@@ -550,8 +550,62 @@ const ALR = {
         rcap = Math.max(rcap, Math.min(r, rmax));
         prof.push({ th: b / STEPS * TAU + 1e-7, r, rmax, rcap, edge }, { th: (b + 1) / STEPS * TAU - 1e-7, r, rmax, rcap, edge });
       }
-      polys[h.id] = ALR.toRing(h, prof, opt.maxPoints || MAX_POINTS, pix, g);
-    });
+      return ALR.toRing(h, prof, opt.maxPoints || MAX_POINTS, pix, g);
+    };
+    let rings = live.map((h, k) => outline(h, k));
+    // 6. a head sprays one distance per direction, so to reach its farthest ground it may
+    //    have to spray across ground labelled for a neighbour. Where a square lies well
+    //    inside another head's outline (beyond the seam overlap), that head waters it
+    //    anyway: give it the square. The neighbour's outline then shrinks back if that was
+    //    its outer edge, and the square is watered by one zone instead of two. Squares only
+    //    ever move to a zone that already covers them, so this settles in a few rounds.
+    const deepIn = (ring) => {   // squares inside the ring and > ov + 9 in from its edge
+      const n = ring.length; if (n < 3) return null;
+      let rx0 = Infinity, ry0 = Infinity, rx1 = -Infinity, ry1 = -Infinity;
+      for (const p of ring) { rx0 = Math.min(rx0, p.x); ry0 = Math.min(ry0, p.y); rx1 = Math.max(rx1, p.x); ry1 = Math.max(ry1, p.y); }
+      const i0 = Math.max(0, Math.floor((rx0 - x0) / g)), i1 = Math.min(W - 1, Math.ceil((rx1 - x0) / g));
+      const j0 = Math.max(0, Math.floor((ry0 - y0) / g)), j1 = Math.min(H - 1, Math.ceil((ry1 - y0) / g));
+      const BW = i1 - i0 + 1, BH = j1 - j0 + 1, inside = new Uint8Array(BW * BH);
+      for (let j = j0; j <= j1; j++) {   // scanline fill at square centres
+        const y = y0 + (j + 0.5) * g, xs = [];
+        for (let a = 0; a < n; a++) { const P = ring[a], Q = ring[(a + 1) % n]; if ((P.y > y) !== (Q.y > y)) xs.push(P.x + (y - P.y) * (Q.x - P.x) / (Q.y - P.y)); }
+        xs.sort((u, v) => u - v);
+        for (let c = 0; c + 1 < xs.length; c += 2) {
+          const a0 = Math.max(i0, Math.ceil((xs[c] - x0) / g - 0.5)), a1 = Math.min(i1, Math.floor((xs[c + 1] - x0) / g - 0.5));
+          for (let i = a0; i <= a1; i++) inside[(j - j0) * BW + (i - i0)] = 1;
+        }
+      }
+      // chamfer distance (3-4) to the nearest square outside
+      const d = new Float32Array(BW * BH), BIG = 1e9;
+      for (let q = 0; q < d.length; q++) d[q] = inside[q] ? BIG : 0;
+      for (let j = 0; j < BH; j++) for (let i = 0; i < BW; i++) { const q = j * BW + i; if (!d[q]) continue; let v = d[q];
+        v = Math.min(v, i > 0 ? d[q - 1] + 3 : 3, j > 0 ? d[q - BW] + 3 : 3, i > 0 && j > 0 ? d[q - BW - 1] + 4 : 4, i < BW - 1 && j > 0 ? d[q - BW + 1] + 4 : 4); d[q] = v; }
+      for (let j = BH - 1; j >= 0; j--) for (let i = BW - 1; i >= 0; i--) { const q = j * BW + i; if (!d[q]) continue; let v = d[q];
+        v = Math.min(v, i < BW - 1 ? d[q + 1] + 3 : 3, j < BH - 1 ? d[q + BW] + 3 : 3, i < BW - 1 && j < BH - 1 ? d[q + BW + 1] + 4 : 4, i > 0 && j < BH - 1 ? d[q + BW - 1] + 4 : 4); d[q] = v; }
+      return { i0, j0, BW, BH, d, lim: (ov + 0.75) / g * 3 };
+    };
+    // (a square moves at most once: where two outlines each reach deep over the other's
+    //  ground, the first move stands rather than the square bouncing back and forth)
+    const movedOnce = new Uint8Array(W * H);
+    for (let round = 0; round < 4; round++) {
+      const masks = rings.map(deepIn), changed = new Set();
+      for (let p = 0; p < W * H; p++) {
+        const j0w = lab[p]; if (j0w < 0 || movedOnce[p]) continue;
+        const i = p % W, j = (p - i) / W;
+        let bk = -1, bs = Infinity;
+        for (let k = 0; k < live.length; k++) {
+          if (k === j0w) continue; const M = masks[k]; if (!M) continue;
+          const a = i - M.i0, b = j - M.j0; if (a < 0 || b < 0 || a >= M.BW || b >= M.BH || M.d[b * M.BW + a] <= M.lim) continue;
+          const q4 = g * 0.4, X = cx(i), Y = cy(j);
+          if (!sees(k, X, Y) && !sees(k, X - q4, Y - q4) && !sees(k, X + q4, Y - q4) && !sees(k, X - q4, Y + q4) && !sees(k, X + q4, Y + q4)) continue;
+          const sc = score(k, X, Y); if (sc < bs) { bs = sc; bk = k; }
+        }
+        if (bk >= 0) { changed.add(j0w); changed.add(bk); lab[p] = bk; movedOnce[p] = 1; }
+      }
+      if (!changed.size) break;
+      for (const k of changed) rings[k] = outline(live[k], k);
+    }
+    live.forEach((h, k) => { polys[h.id] = rings[k]; });
     return { polys, grid: { x0, y0, g, W, H, lab }, heads: live };
   },
   /* Profile (angle, r) -> outline with at most `cap` points. Angles increase all the
@@ -3280,7 +3334,16 @@ class WatershedPanel extends HTMLElement {
   }
   _newId() { return "h" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
   _selHeadObj() { return this._map.heads.find((h) => h.id === this._selHead) || null; }
-  _selectHead(h) { this._selHead = h ? h.id : null; this._selZone = h && h.zone != null ? h.zone : null; }
+  _selectHead(h) {
+    const was = this._selZone;
+    this._selHead = h ? h.id : null; this._selZone = h && h.zone != null ? h.zone : null;
+    // picking a zone shows the zone as drawn on the map (e.g. by Auto-layout); "Fit shape"
+    // (the controller's stored outline) is the starting point only for a zone with no shape yet
+    if (this._selZone != null && this._selZone !== was) {
+      const z = this._map && this._map.zones && this._map.zones[this._selZone];
+      this._zoneTool = z && z.length >= 3 ? "points" : "fit";
+    }
+  }
 
   /* Edit state -> the one active tool. View mode draws no handles at all. */
   _applyMode() {
@@ -4099,7 +4162,7 @@ class WatershedPanel extends HTMLElement {
     }
     const un = all.filter((h) => h.zone == null).length;
     if (un) notes.push(`${un} head${un > 1 ? "s have" : " has"} no zone number yet (assign to generate)`);
-    this._map.zones = zones; this._dirty = true; this._redraw();
+    this._map.zones = zones; this._dirty = true; this._zoneTool = "points"; this._redraw();
     this._animateBuild();
     if (notes.length) { const h = this.shadowRoot.getElementById("hint"); if (h) h.textContent = "Auto-layout: " + notes.join("; ") + "."; }
   }
