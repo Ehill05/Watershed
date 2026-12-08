@@ -117,7 +117,7 @@ and a Stop all button, plus a Held chip when a condition is holding watering.
   (front/back/side strips: "Finish shape" closes one, then keep clicking to start the
   next); each head is clipped to the area it stands in. Drag any boundary, obstacle
   or zone point to adjust it; double-click a point to delete it. Edit each zone's
-  polygon (draggable vertices, 50-point limit, a ring showing that head's real throw — Irrigreen heads throw 5–30 ft), and
+  polygon (draggable vertices, 50-point limit, a ring showing that head's throw — the maximum throw from Settings, the same for every head, or the Reach you set for one), and
   **auto-generate coverage zones** (heads on or just outside the yard line count as
   on it; only numbered heads get zones). Two methods: *watershed* (default) is a
   flood: every head's front grows out at once in straight lines (water can't bend
@@ -129,7 +129,10 @@ and a Stop all button, plus a Held chip when a condition is holding watering.
   strip becomes its own); past that it is left dry and Check coverage shows it.
   *Rays* looks out along directions from each head. All heads throw the same distance
   (the maximum throw in Settings, as on Irrigreen, where system pressure sets it);
-  Heads → Reach overrides it for one head, e.g. one with a flow restrictor. With watershed,
+  Heads → Reach overrides it for one head, e.g. one with a flow restrictor (the map
+  editor flags heads the controller reports as having one). Check coverage tells dry
+  lawn no head can reach apart from dry lawn a zone could cover, and flags any zone
+  drawn past its head's throw. With watershed,
   *Seam overlap* (minimal / 6 in / 1 ft / 1.5 ft; default 6 in) makes each zone spray
   that far past the line where it meets a neighbour, where its head can reach and see,
   to absorb the roughly foot-wide scatter of where heads land. Both are checked

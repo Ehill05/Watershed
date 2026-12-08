@@ -46,10 +46,14 @@ behaviour that depends on them is trusted. Each entry says how to check it.
 - What `/device_status` and the dashboard report while a zone is running.
 
 ## Shape distance units (micrometres)
-- Watershed reads `/shape/<zone>` distances as micrometres. Irrigreen heads throw
-  5-30 ft, so every zone's *Longest throw* (Zones tab) should be 30 ft or less; the
-  zone page warns when one isn't. A warning on every zone means the unit is wrong,
-  and the ratio to 30 ft is the correction.
+- Watershed reads `/shape/<zone>` distances as micrometres. No Irrigreen head throws
+  past about 35 ft (80 PSI; 30 ft at 60 PSI), so every zone's *Longest throw* (Zones
+  tab) should be at most your maximum throw in Settings; the zone page warns when one
+  isn't. A warning on every zone means the unit is wrong, and the ratio of the longest
+  throw to your maximum throw is the correction.
+- Does a flow restrictor shorten a head's throw, and by how much? Watershed assumes
+  every head throws the system maximum and only flags restrictor heads in the map
+  editor; if they throw shorter, measure one and enter its Reach.
 
 ## Map scale against a known measurement
 - With the map editor's ruler, measure something on the satellite imagery whose real

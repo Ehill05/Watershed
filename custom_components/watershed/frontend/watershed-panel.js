@@ -11,8 +11,10 @@
  * auto-layout math. Nothing here talks to the controller.
  */
 
-// Irrigreen spec: programmable throw 5-30 ft per head.
-const WS_VERSION = "0.28.0";
+// Irrigreen: each head's zone shape is programmable (50 points, distances from ~5 ft
+// out); how far a head can throw is set by system pressure - about 25 ft at 40 PSI,
+// 30 at 60, 35 at 80 - and is the same for every head. MAX_THROW_FT is only a fallback.
+const WS_VERSION = "0.28.1";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -1333,21 +1335,22 @@ class WatershedPanel extends HTMLElement {
     if (!p || !p.seed_until) return "Off";
     const v = p.seed_until; return v > 1e9 ? "Until " + new Date(v * 1000).toLocaleDateString() : "On (" + v + ")";
   }
-  // Longest stored throw for a zone. Irrigreen heads throw 5-30 ft, so anything
-  // past 30 ft means the controller's distance units are being read wrong.
+  // Longest stored throw for a zone. No Irrigreen head throws past ~35 ft (80 PSI), so
+  // anything beyond that means the controller's distance units are being read wrong;
+  // past this head's own throw (Settings, or its Reach) is worth a look too.
   _throwNote(s) {
     if (!s || !s.points || s.points.length < 3) return "";
     const far = Math.max(...s.points.map((q) => q.dist_ft));
-    const max = this._maxThrow();
+    const r = this._reachForZone(s.zone), max = r.ft;
     if (far > 35.5) return `<div class="warn" style="margin:8px 0 0">The longest throw here is ${far.toFixed(1)} ft \u2014 more than any Irrigreen head can reach (35 ft at 80 PSI), so Watershed may be reading the controller's distance units wrong.</div>`;
-    if (far > max + 0.5) return `<div class="warn" style="margin:8px 0 0">The longest throw here is ${far.toFixed(1)} ft, past this system's ${max.toFixed(1)} ft maximum. If that's right, raise the maximum throw in Settings.</div>`;
+    if (far > max + 0.5) return `<div class="warn" style="margin:8px 0 0">The longest throw here is ${far.toFixed(1)} ft, past ${r.from === "set" ? "the " + max.toFixed(1) + " ft Reach set for this head" : "this system's " + max.toFixed(1) + " ft maximum throw"}. If that's right, raise ${r.from === "set" ? "its Reach in the map editor" : "the maximum throw in Settings"}.</div>`;
     return "";
   }
   _shapeSvg(s, size) {
     // the controller's outline in head-relative feet; head at centre, max-throw ring.
     // The view grows if a stored point lies past the ring, so an out-of-spec throw shows.
     const far = s && s.points && s.points.length ? Math.max(...s.points.map((q) => q.dist_ft)) : 0;
-    const max = this._maxThrow(), R = Math.max(max, far) + 1, k = (size / 2 - 4) / R, c = size / 2;
+    const max = this._reachForZone(s && s.zone).ft, R = Math.max(max, far) + 1, k = (size / 2 - 4) / R, c = size / 2;
     const ring = `<circle cx="${c}" cy="${c}" r="${max * k}" fill="none" stroke="#5a4520" stroke-dasharray="3 4"/>`;
     if (!s || !s.points || s.points.length < 3) return `<svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}">${ring}<circle cx="${c}" cy="${c}" r="4" fill="#E0A33C"/>${size >= 150 ? `<text x="${c}" y="${c + 22}" fill="#8CA0AD" font-size="11" text-anchor="middle">no shape from controller yet</text>` : ""}</svg>`;
     const sd = this._sysDir(), pts = s.points.map((q) => { const a = q.angle_deg * Math.PI / 180; return `${(c + sd * Math.sin(a) * q.dist_ft * k).toFixed(1)},${(c - Math.cos(a) * q.dist_ft * k).toFixed(1)}`; }).join(" ");
@@ -3704,7 +3707,7 @@ class WatershedPanel extends HTMLElement {
       this._fitPoly = L.polygon(this._ctrlShapeLL(sh).map((p) => [p.lat, p.lng]), { color: "#35D0A5", weight: 3, fillOpacity: 0.2 }).addTo(this._lZones);
     }
     if (live && this._isFitting()) this._drawFitHandle(sh);
-    if (live && sh && this._edit && (this._mode === "zone" || this._mode === "orient")) L.circle([sh.lat, sh.lng], { radius: this._maxThrow() / FT_PER_M, color: "#E0A33C", weight: 1.5, dashArray: "4 4", fill: false, opacity: 0.6, interactive: false }).addTo(this._lRing);
+    if (live && sh && this._edit && (this._mode === "zone" || this._mode === "orient")) L.circle([sh.lat, sh.lng], { radius: this._headReach(sh).ft / FT_PER_M, color: "#E0A33C", weight: 1.5, dashArray: "4 4", fill: false, opacity: 0.6, interactive: false }).addTo(this._lRing);
     this._ctrlOverlay = null;
     if (live && sh && this._edit && (this._mode === "orient" || (this._mode === "zone" && !this._isFitting()))) {
       const cl = this._ctrlShapeLL(sh);
@@ -3765,14 +3768,17 @@ class WatershedPanel extends HTMLElement {
   }
   _sysDir() { return this._settings().shapeCCW ? -1 : 1; }
   _dirOf(h) { return (h && h.reverse ? -1 : 1) * this._sysDir(); }
-  /* How far a head reaches, for auto-layout: your own figure for it, else the farthest
-     point of its stored controller shape, else the yard-wide maximum throw. */
   /* Every Irrigreen head throws the same distance (each is its own valve; system pressure
      sets the throw), so all heads use the throw from Settings. A Reach typed for one head
      (e.g. it has a flow restrictor) overrides it. The controller's stored shape is NOT a
      reach: it is drawn to fit the lawn, so tucked-in zones would look short-throwing. */
+  // the throw of the head that waters zone n (the system maximum if no head is placed yet)
+  _reachForZone(n) {
+    const h = n != null ? (this._map.heads || []).find((x) => x.zone === +n) : null;
+    return this._headReach(h || null);
+  }
   _headReach(h) {
-    if (h && h.reachFt > 0) return { ft: Math.min(h.reachFt, 45), from: "set" };
+    if (h && h.reachFt > 0) return { ft: Math.min(40, Math.max(5, h.reachFt)), from: "set" };
     return { ft: this._maxThrow(), from: "max" };
   }
   _ctrlShape(h) {
@@ -3891,7 +3897,7 @@ class WatershedPanel extends HTMLElement {
     const grow = (p) => { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y); };
     for (const P of yardP) P.forEach(grow);
     for (const h of heads || []) grow(this._toFeet(h.lat, h.lng));
-    const pad = Math.max(36, this._maxThrow()) + 12; minX -= pad; minY -= pad; maxX += pad; maxY += pad;
+    const pad = Math.max(36, this._maxThrow(), ...(this._map.heads || []).map((h) => this._headReach(h).ft)) + 12; minX -= pad; minY -= pad; maxX += pad; maxY += pad;
     let g = 0.5; while (((maxX - minX) / g) * ((maxY - minY) / g) > 600000) g += 0.25;   // coarser only for very big yards
     const W = Math.ceil((maxX - minX) / g), H = Math.ceil((maxY - minY) / g);
     const yard = new Uint8Array(W * H);
@@ -3917,10 +3923,18 @@ class WatershedPanel extends HTMLElement {
     const G = this._yardGrid([]), mask = new Uint16Array(G.W * G.H);
     list.forEach((it, i) => G.rast(G.ft(it.z), (c) => { mask[c] |= 1 << i; }));
     const bits = (m) => { let k = 0; while (m) { m &= m - 1; k++; } return k; };
-    const a = G.g * G.g, pairs = new Map(), off = new Array(list.length).fill(0);
-    let lawn = 0, wet = 0, dbl = 0, obs = 0;
+    const a = G.g * G.g, pairs = new Map(), off = new Array(list.length).fill(0), past = new Array(list.length).fill(0);
+    // every placed head with its throw; each zone's own head
+    const hs = (this._map.heads || []).map((h) => ({ ...this._toFeet(h.lat, h.lng), R: this._headReach(h).ft, zone: h.zone }));
+    const own = list.map((it) => hs.find((h) => h.zone === it.n) || null);
+    let lawn = 0, wet = 0, dbl = 0, obs = 0, far = 0;
     for (let c = 0; c < mask.length; c++) {
       const m = mask[c], y = G.yard[c], k = m ? bits(m) : 0;
+      const ci = c % G.W, px = G.minX + (ci + 0.5) * G.g, py = G.minY + ((c - ci) / G.W + 0.5) * G.g;
+      // zone drawn past its head's throw (the head can't put water there)
+      if (m) for (let i = 0; i < list.length; i++) if ((m & (1 << i)) && own[i] && Math.hypot(px - own[i].x, py - own[i].y) > own[i].R + 0.5) past[i]++;
+      // dry lawn no head could reach at all, told apart from dry lawn a zone could cover
+      if (y === 1 && !k && !hs.some((h) => Math.hypot(px - h.x, py - h.y) <= h.R)) far++;
       if (y === 1) { lawn++; if (k) wet++; if (k > 1) { dbl++; for (let i = 0; i < list.length; i++) if (m & (1 << i)) for (let j = i + 1; j < list.length; j++) if (m & (1 << j)) { const key = i * 32 + j; pairs.set(key, (pairs.get(key) || 0) + 1); } } }
       else if (k) { if (y === 2) obs++; else for (let i = 0; i < list.length; i++) if (m & (1 << i)) off[i]++; }
     }
@@ -3941,8 +3955,8 @@ class WatershedPanel extends HTMLElement {
     this._covSig = JSON.stringify(this._map.zones);
     this._covLayer = window.L.imageOverlay(cv.toDataURL(), [[sw.lat, sw.lng], [ne.lat, ne.lng]], { opacity: 0.85, interactive: false, className: "ws-cov" }).addTo(this._lmap);
     const top = [...pairs.entries()].sort((x, y) => y[1] - x[1]).slice(0, 4).map(([k, v]) => ({ a: list[Math.floor(k / 32)].n, b: list[k % 32].n, v: v * a }));
-    this._afReport = { kind: "coverage", n: list.length, lawn: lawn * a, wet: wet * a, dbl: dbl * a, obs: obs * a,
-      per: list.map((it, i) => ({ zone: it.n, off: off[i] * a, obs: 0 })), top };
+    this._afReport = { kind: "coverage", n: list.length, lawn: lawn * a, wet: wet * a, dbl: dbl * a, obs: obs * a, far: far * a,
+      per: list.map((it, i) => ({ zone: it.n, off: off[i] * a, obs: 0, past: past[i] * a })), top };
     this._renderAfReport();
   }
   _clearCoverage() { if (this._covLayer) { this._covLayer.remove(); this._covLayer = null; } }
@@ -4119,9 +4133,10 @@ class WatershedPanel extends HTMLElement {
       const obsT = r.obs || 0;
       el.innerHTML = `<div class="st"><span><b>Coverage of your zones as drawn</b></span>
         <span>Lawn watered <b>${pct}%</b> <span class="m">(${sq(r.wet)} of ${sq(r.lawn)})</span></span>
-        <span>${dot("#e65050")}Dry lawn <b>${sq(r.lawn - r.wet)}</b></span>
+        <span>${dot("#e65050")}Dry lawn <b>${sq(r.lawn - r.wet)}</b>${r.far >= 1 ? ` <span class="m">(${sq(r.far)} of it out of every head's reach)</span>` : ""}</span>
         <span class="${r.dbl >= 50 ? "bad" : ""}">${dot("#f0b43c")}Overlap <b>${sq(r.dbl)}</b>${r.top.length ? ` <span class="m">(${r.top.map((t) => `zones ${t.a} & ${t.b}: ${Math.round(t.v)}`).join(", ")})</span>` : ""}</span>
         <span class="${offTot >= 25 ? "bad" : ""}">${dot("#aa6ee6")}Off the yard <b>${sq(offTot + obsT)}</b>${worst.length ? ` <span class="m">(${worst.map((o) => "zone " + o.zone + ": " + Math.round(o.off)).join(", ")}${obsT >= 10 ? ", on obstacles: " + Math.round(obsT) : ""})</span>` : ""}</span>
+        ${(() => { const pz = (r.per || []).filter((p) => p.past >= 1); return pz.length ? `<span class="bad">Past its head's throw <b>${sq(pz.reduce((t, p) => t + p.past, 0))}</b> <span class="m">(${pz.map((p) => "zone " + p.zone + ": " + Math.round(p.past)).join(", ")})</span></span>` : ""; })()}
         ${r.stale ? `<span class="bad">Zones have changed since \u2014 check again.</span>` : ""}
         </div><div class="act"><button class="b" id="afclose" title="Hide" aria-label="Hide">\u00d7</button></div>`;
       el.querySelector("#afclose").addEventListener("click", () => { this._afReport = null; this._clearCoverage(); this._renderAfReport(); });
@@ -4160,7 +4175,6 @@ class WatershedPanel extends HTMLElement {
     const obs = (this._map.obstacles || []).filter((o) => o.points && o.points.length >= 3);
     const pieces = (this._map.boundaries || []).filter((b) => b.points && b.points.length >= 3);
     const ft = (pts) => pts.map((p) => this._toFeet(p.lat, p.lng));
-    const maxR = this._maxThrow();
     // each head's reach: its own setting (Heads → Reach) or the yard-wide maximum throw
     const all = this._map.heads.map((h) => ({ id: h.id, zone: h.zone, src: h, maxR: this._headReach(h).ft, ...this._toFeet(h.lat, h.lng) }));
     const obstacles = obs.map((o) => ft(o.points));
@@ -4227,7 +4241,12 @@ class WatershedPanel extends HTMLElement {
       row2 = `<span class="seg">${ht("place", "Place")}${ht("move", "Select / move")}${ht("orient", "Orient")}${ht("refs", "Reference points")}</span>
         <button id="locate" ${sh ? "" : "disabled"} title="pin this head down precisely: tape measure from reference points, or an RTK mower or handheld receiver">Locate…</button>
         <span class="lbl">Zone</span><select id="assign" ${sh ? "" : "disabled"}>${aopts}</select>
-        ${sh ? (() => { const r = this._headReach(sh); return `<span class="lbl" title="How far this head throws, for Auto-layout. Leave blank: every head throws the same distance, the maximum throw in Settings. Only set it for a head that throws differently, e.g. one with a flow restrictor.">Reach</span><input id="reach" type="number" min="5" max="45" step="0.5" style="width:64px" value="${sh.reachFt > 0 ? sh.reachFt : ""}" placeholder="${r.from === "set" ? "" : r.ft.toFixed(1)}"><span class="lbl">ft</span>`; })() : ""}
+        ${sh ? (() => { const r = this._headReach(sh); return `<span class="lbl" title="How far this head throws, for Auto-layout. Leave blank: every head throws the same distance, the maximum throw in Settings. Only set it for a head that throws differently, e.g. one with a flow restrictor.">Reach</span><input id="reach" type="number" min="5" max="40" step="0.5" style="width:64px" value="${sh.reachFt > 0 ? sh.reachFt : ""}" placeholder="${r.from === "set" ? "" : r.ft.toFixed(1)}"><span class="lbl">ft</span>${(() => {
+          // the controller says this head has a flow restrictor: it may throw shorter than
+          // the rest, but by how much isn't known, so point it out rather than guess
+          const zp = sh.zone != null ? ((this._data || {}).zone_prefs || {})[String(sh.zone)] : null;
+          return zp && zp.has_flow_restrictor && !(sh.reachFt > 0) ? `<span class="lbl" style="color:var(--warn,#E0A33C)" title="The controller says this head has a flow restrictor fitted. If it throws shorter than your other heads, measure it and enter its Reach, so Auto-layout doesn't plan past it.">flow restrictor: check reach</span>` : "";
+        })()}`; })() : ""}
         <button id="delhead" ${sh ? "" : "disabled"} title="remove the selected head (or press Delete)">Delete head</button>
         ${this._headTool === "orient" ? `<button id="flipdir" ${this._ctrlShape(sh) ? "" : "disabled"}>${sh && sh.reverse ? "Sweep: reversed" : "Sweep: normal"}</button>
         <button id="ctrlshape" ${this._ctrlShape(sh) ? "" : "disabled"}>Use controller shape</button>` : ""}`;
@@ -4273,7 +4292,7 @@ class WatershedPanel extends HTMLElement {
     on("locate", () => this._openLocate());
     const rch = tb.querySelector("#reach"); if (rch) rch.addEventListener("change", () => {
       const h = this._selHeadObj(); if (!h) return; const v = parseFloat(rch.value);
-      if (v >= 5 && v <= 45) h.reachFt = v; else delete h.reachFt;
+      if (v >= 5 && v <= 40) h.reachFt = v; else delete h.reachFt;
       this._dirty = true; this._renderMapToolbar(); this._redraw();
     });
     on("zonesel", (el) => { const n = parseInt(el.value, 10); if (isNaN(n)) return; this._selectHead(this._map.heads.find((h) => h.zone === n)); this._renderMapToolbar(); this._redraw(); });
@@ -4301,7 +4320,7 @@ class WatershedPanel extends HTMLElement {
       ref: `Click the map to add a reference point (${this._refs().length} so far): a house corner, fence post or driveway corner you can hook a tape on. Drag to adjust; double-click to remove. Then select a head and press Locate…`,
       headsel: "Click a head to select it, then drag to move it. Delete head (or the Delete key) removes it.",
       orient: sh ? (this._ctrlShape(sh) ? "Drag the orange handle until the dotted outline (the controller's stored shape) lines up with the yard. Flip Sweep if it comes out mirrored, then Use controller shape." : "Drag the orange handle to where this head's stream points at startup.") : "Click a head to orient it.",
-      zone: this._isFitting() ? `Fitting ${z}: drag the head to move its outline and the \u21bb handle to turn it until it matches the lawn (flip Sweep if it's mirrored). This sets where the head is and which way it faces. Edit points switches to point-by-point editing.` : z ? `Editing ${z}: click the map to add a point, drag to move, double-click to delete. Dashed ring = ${this._maxThrow().toFixed(1)} ft, this system's maximum throw (set in Settings). Points ${(this._map.zones[this._selZone] || []).length} / ${MAX_POINTS}.` : "Pick a zone (or click one on the map) to edit its shape.",
+      zone: this._isFitting() ? `Fitting ${z}: drag the head to move its outline and the \u21bb handle to turn it until it matches the lawn (flip Sweep if it's mirrored). This sets where the head is and which way it faces. Edit points switches to point-by-point editing.` : z ? `Editing ${z}: click the map to add a point, drag to move, double-click to delete. Dashed ring = ${(() => { const r = this._reachForZone(this._selZone); return r.ft.toFixed(1) + " ft, " + (r.from === "set" ? "the Reach you set for this head" : "this system's maximum throw (Settings)"); })()}. Points ${(this._map.zones[this._selZone] || []).length} / ${MAX_POINTS}.` : "Pick a zone (or click one on the map) to edit its shape.",
     };
     let t = map[this._mode] || "";
     if (sh && sh.zone == null && this._sub === "heads" && this._headTool !== "place") t = "This head has no zone number — pick one in the Zone menu. " + t;
