@@ -108,6 +108,15 @@ the controller wasn't changed.
       tab afterwards.
 - [ ] Remove the test window afterwards.
 
+### Map sources and lining up imagery
+- [ ] Settings → Map sources → Add source → ArcGIS / state imagery: paste your state's
+      orthoimagery MapServer address, press Check: the name, zoom level and preview
+      tile look right. Add it; it becomes a Map chip in the Map editor.
+- [ ] Compare: pick a second source and slide the opacity; both stay lined up as you
+      pan and zoom.
+- [ ] Map editor → Line up photo…: drag the photo and use the arrows until it matches
+      located heads; Done, reload the page: the offset is kept for that source only.
+
 ### Locating heads
 - [ ] Map editor → Heads → Reference points: click two or three fixed points (house
       corners). Select a head → Locate… → Tape measure: enter distances; the sketch

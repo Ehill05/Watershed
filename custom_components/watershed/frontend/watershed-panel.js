@@ -12,7 +12,7 @@
  */
 
 // Irrigreen spec: programmable throw 5-30 ft per head.
-const WS_VERSION = "0.24.0";
+const WS_VERSION = "0.25.0";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -30,6 +30,12 @@ const RULE_LABELS = [["all", "Every allowed day"], ["odd", "Odd calendar days"],
 const PRETTY = { grass_cool_weather: "Cool-season grass", grass_warm_weather: "Warm-season grass", sun_all: "Full sun", sun_partial: "Partial sun", sun_shade: "Shade" };
 const OSM_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const ESRI_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
+// Built-in base maps (no key). More can be added in Settings → Map sources.
+const BASE_SOURCES = [
+  { id: "osm", name: "Streets (OpenStreetMap)", short: "Streets", url: OSM_URL, maxNative: 19, attribution: "&copy; OpenStreetMap contributors", note: "a map, not a photo" },
+  { id: "esri", name: "Esri World Imagery", short: "Esri imagery", url: ESRI_URL, maxNative: 19, attribution: "Tiles &copy; Esri" },
+  { id: "usgs", name: "USGS imagery (US only)", short: "USGS", url: "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}", maxNative: 16, attribution: "USGS The National Map", note: "about 1 m, US only" },
+];
 
 const ICON_FIT = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>';
 const ICON_RULER = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M1.5 10.5 10.5 1.5l4 4-9 9z"/><path d="M4.5 7.5l1.5 1.5M6.5 5.5l1 1M8.5 3.5l1.5 1.5" stroke-linecap="round"/></svg>';
@@ -489,6 +495,12 @@ class WatershedPanel extends HTMLElement {
         #lmap{width:100%;height:clamp(460px, calc(100vh - 300px), 1600px);border:1px solid var(--line);border-radius:12px;background:#0b1013;box-sizing:border-box;}
         .hd{width:22px;height:22px;border-radius:50%;background:var(--amber);color:#1b222a;font:700 12px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid #1b222a;box-shadow:0 0 0 1px #0007;}
         .hd.sel{border-color:var(--teal);box-shadow:0 0 0 2px var(--teal);}
+        .hd.loc{box-shadow:0 0 0 3px #0b1013,0 0 0 5px #e8eef2;}
+        .srcrow{display:flex;align-items:center;gap:10px;padding:7px 0;border-top:1px solid var(--line2);font-size:13px;} .srcrow:first-child{border-top:0;}
+        .alignbox{position:absolute;right:12px;top:12px;z-index:1000;width:236px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;font-size:13px;box-shadow:0 8px 24px #0008;}
+        .apad{display:grid;grid-template-columns:repeat(3,40px);gap:4px;justify-content:center;align-items:center;}
+        .apad button{height:34px;border-radius:8px;border:1px solid var(--line);background:var(--card2);color:var(--ink);cursor:pointer;font-size:14px;}
+        .aligning{cursor:move !important;} .aligning .leaflet-interactive{pointer-events:none;}
         .refpt{width:20px;height:20px;border-radius:5px;background:#e8eef2;color:#0b1013;font:700 11px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid #0b1013;box-shadow:0 0 0 1px #0007;}
         .refpt.sm{display:inline-flex;width:22px;height:22px;flex:none;}
         .lgrid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:22px;margin-top:16px;}
@@ -1968,6 +1980,219 @@ class WatershedPanel extends HTMLElement {
     this._renderLocate();
   }
 
+  /* ---------- base maps: built-in and your own sources, compare overlay, and lining imagery up ("nudge") ---------- */
+  _sat() {
+    const s = this._map.satellite || (this._map.satellite = { layer: "osm" });
+    if (!Array.isArray(s.sources)) {
+      s.sources = [];
+      if (s.url) s.sources.push({ id: "custom", name: "Custom", url: s.url, key: s.key || "", maxNative: 19, attribution: "Custom imagery" });
+    }
+    if (!s.offsets || typeof s.offsets !== "object") s.offsets = {};
+    return s;
+  }
+  _allSources() {
+    return [...BASE_SOURCES, ...this._sat().sources.map((x) => Object.assign({ custom: true }, x))];
+  }
+  _source(id) { return this._allSources().find((x) => x.id === id) || BASE_SOURCES[0]; }
+  _tileUrl(src) { return String(src.url).replace("{key}", encodeURIComponent(src.key || "")); }
+  _makeTiles(src, opts) {
+    return window.L.tileLayer(this._tileUrl(src), Object.assign({ maxZoom: 23, maxNativeZoom: src.maxNative || 19, attribution: src.attribution || src.name, pane: "imagery" }, opts || {}));
+  }
+  _buildBases() {
+    const L = window.L, m = this._lmap; if (!m) return;
+    if (!m.getPane("imagery")) { const p = m.createPane("imagery"); p.style.zIndex = 200; const q = m.createPane("imagery2"); q.style.zIndex = 210; }
+    for (const t of Object.values(this._bases || {})) if (m.hasLayer(t)) m.removeLayer(t);
+    this._bases = {};
+    for (const s of this._allSources()) this._bases[s.id] = this._makeTiles(s);
+    this._applyBase();
+  }
+  _applyBase() {
+    const m = this._lmap; if (!m || !this._bases) return;
+    const sat = this._sat(), id = this._bases[sat.layer] ? sat.layer : "osm", want = this._bases[id];
+    for (const t of Object.values(this._bases)) if (t !== want && m.hasLayer(t)) m.removeLayer(t);
+    if (!m.hasLayer(want)) want.addTo(m);
+    // compare overlay: a second source on top, see-through
+    if (this._cmpLayer && m.hasLayer(this._cmpLayer)) m.removeLayer(this._cmpLayer);
+    this._cmpLayer = null;
+    const cmp = this._cmp && this._cmp.id && this._cmp.id !== id ? this._source(this._cmp.id) : null;
+    if (cmp) { this._cmpLayer = this._makeTiles(cmp, { pane: "imagery2", opacity: this._cmp.opacity }).addTo(m); }
+    this._applyOffset();
+  }
+  _offsetOf(id) { const o = this._sat().offsets[id]; return Array.isArray(o) ? o : [0, 0]; }
+  /* Shift the imagery panes by the saved offset (metres east, north) for each source. */
+  _applyOffset(zoom) {
+    const m = this._lmap; if (!m || !m.getPane("imagery")) return;
+    const z = zoom != null ? zoom : m.getZoom(), c = m.getCenter();
+    const px = (id) => {
+      const [e, n] = this._offsetOf(id); if (!e && !n) return "";
+      const lat2 = c.lat + n / 111320, lng2 = c.lng + e / (111320 * Math.cos(c.lat * Math.PI / 180));
+      const a = m.project(c, z), b = m.project([lat2, lng2], z);
+      return `translate(${(b.x - a.x).toFixed(2)}px, ${(b.y - a.y).toFixed(2)}px)`;
+    };
+    m.getPane("imagery").style.transform = px(this._sat().layer);
+    m.getPane("imagery2").style.transform = this._cmp && this._cmp.id ? px(this._cmp.id) : "";
+  }
+
+  /* --- align: drag the photo, or nudge with arrows, until it matches located heads / reference points --- */
+  _startAlign() {
+    const m = this._lmap; if (!m) return;
+    const id = this._sat().layer;
+    if (id === "osm") { alert("Pick an imagery source first (the Map chips above the map)."); return; }
+    this._align = { id, start: this._offsetOf(id).slice(), step: 0.0508 };
+    m.dragging.disable();
+    const el = m.getContainer();
+    let drag = null;
+    this._alignDown = (ev) => {
+      if (ev.target.closest && ev.target.closest(".leaflet-control, .alignbox")) return;
+      const p = ev.touches ? ev.touches[0] : ev; drag = { x: p.clientX, y: p.clientY, o: this._offsetOf(id).slice() }; ev.preventDefault();
+    };
+    this._alignMove = (ev) => {
+      if (!drag) return; const p = ev.touches ? ev.touches[0] : ev;
+      const mpp = 40075016.686 * Math.cos(m.getCenter().lat * Math.PI / 180) / Math.pow(2, m.getZoom() + 8);
+      this._setOffset(id, [drag.o[0] + (p.clientX - drag.x) * mpp, drag.o[1] - (p.clientY - drag.y) * mpp]); ev.preventDefault();
+    };
+    this._alignUp = () => { drag = null; };
+    el.addEventListener("mousedown", this._alignDown); el.addEventListener("touchstart", this._alignDown, { passive: false });
+    window.addEventListener("mousemove", this._alignMove); window.addEventListener("touchmove", this._alignMove, { passive: false });
+    window.addEventListener("mouseup", this._alignUp); window.addEventListener("touchend", this._alignUp);
+    el.classList.add("aligning");
+    this._redraw(); this._renderAlignBox();
+  }
+  _setOffset(id, o) {
+    this._sat().offsets[id] = [Math.round(o[0] * 1000) / 1000, Math.round(o[1] * 1000) / 1000];
+    this._dirty = true; this._applyOffset();
+    const t = this.shadowRoot.getElementById("aligntxt"); if (t) t.textContent = this._offsetText(id);
+  }
+  _offsetText(id) {
+    const [e, n] = this._offsetOf(id);
+    if (!e && !n) return "Not moved";
+    const part = (v, a, b) => v ? `${this._fmtLen(Math.abs(v))} ${v > 0 ? a : b}` : "";
+    return "Moved " + [part(n, "north", "south"), part(e, "east", "west")].filter(Boolean).join(", ");
+  }
+  _renderAlignBox() {
+    const host = this._lmap && this._lmap.getContainer(); if (!host) return;
+    let box = this.shadowRoot.getElementById("alignbox");
+    if (!this._align) { if (box) box.remove(); return; }
+    if (!box) { box = document.createElement("div"); box.id = "alignbox"; box.className = "alignbox"; host.appendChild(box); window.L.DomEvent.disableClickPropagation(box); window.L.DomEvent.disableScrollPropagation(box); }
+    const a = this._align, src = this._source(a.id), steps = [[0.0254, "1 in"], [0.0508, "2 in"], [0.1524, "6 in"], [0.3048, "1 ft"]];
+    const located = this._map.heads.filter((h) => h.located).length + this._refs().length;
+    box.innerHTML = `<div style="font-weight:700">Line up ${this._esc(src.name)}</div>
+      <div class="sub" style="margin:4px 0 8px">Drag the photo, or use the arrows, until it matches ${located ? "your located heads (ringed) and reference points" : "things you know are right, like located heads"}. Saved for this source only.</div>
+      <div class="apad"><span></span><button data-an="0,1" aria-label="North">▲</button><span></span><button data-an="-1,0" aria-label="West">◀</button><span class="sub" style="text-align:center;font-size:11px">step</span><button data-an="1,0" aria-label="East">▶</button><span></span><button data-an="0,-1" aria-label="South">▼</button><span></span></div>
+      <div class="xseg mini" style="margin-top:6px">${steps.map(([v, l]) => `<button class="${Math.abs(a.step - v) < 1e-6 ? "on" : ""}" data-astep="${v}">${l}</button>`).join("")}</div>
+      <div class="sub" id="aligntxt" style="margin-top:8px">${this._offsetText(a.id)}</div>
+      <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap"><button class="xbtn ghost sm" data-areset>Reset</button><button class="xbtn ghost sm" data-acancel>Cancel</button><button class="xbtn go sm" data-adone>Done</button></div>`;
+    box.querySelectorAll("[data-an]").forEach((b) => b.addEventListener("click", () => { const [dx, dy] = b.dataset.an.split(",").map(Number); const o = this._offsetOf(a.id); this._setOffset(a.id, [o[0] + dx * a.step, o[1] + dy * a.step]); }));
+    box.querySelectorAll("[data-astep]").forEach((b) => b.addEventListener("click", () => { a.step = +b.dataset.astep; this._renderAlignBox(); }));
+    box.querySelector("[data-areset]").addEventListener("click", () => this._setOffset(a.id, [0, 0]));
+    box.querySelector("[data-acancel]").addEventListener("click", () => { this._setOffset(a.id, a.start); this._endAlign(false); });
+    box.querySelector("[data-adone]").addEventListener("click", () => this._endAlign(true));
+  }
+  _endAlign(save) {
+    const m = this._lmap; if (!this._align) return;
+    const el = m.getContainer();
+    el.removeEventListener("mousedown", this._alignDown); el.removeEventListener("touchstart", this._alignDown);
+    window.removeEventListener("mousemove", this._alignMove); window.removeEventListener("touchmove", this._alignMove);
+    window.removeEventListener("mouseup", this._alignUp); window.removeEventListener("touchend", this._alignUp);
+    el.classList.remove("aligning"); m.dragging.enable();
+    this._align = null; this._renderAlignBox(); this._redraw();
+    if (save) this._saveMap();
+  }
+
+  /* --- adding a source: ArcGIS tile service (most state imagery), a keyed provider, or any XYZ URL --- */
+  _openAddSource(edit) {
+    const s = edit ? Object.assign({}, edit) : { id: "", name: "", url: "", key: "", maxNative: 19, attribution: "" };
+    this._addSrc = { s, kind: edit ? "xyz" : "arcgis", msg: "", busy: false, input: edit ? edit.url : "" };
+    this._renderAddSource();
+  }
+  _renderAddSource() {
+    const a = this._addSrc; if (!a) { this._modal("csrc", null); return; }
+    const kinds = [["arcgis", "ArcGIS / state imagery"], ["maptiler", "MapTiler (key)"], ["mapbox", "Mapbox (token)"], ["xyz", "Other tile URL"]];
+    const help = {
+      arcgis: `Paste a tile service address, for example a state GIS office's orthoimagery "…/MapServer" link. Watershed reads its name, how far it zooms and its credit line.`,
+      maptiler: `Free MapTiler account → API key. Uses MapTiler's satellite imagery.`,
+      mapbox: `Free Mapbox account → default public token (starts with pk.). Uses Mapbox Satellite.`,
+      xyz: `Any tile address with {z}, {x} and {y} (and {key} where a key goes).`,
+    }[a.kind];
+    const needKey = a.kind === "maptiler" || a.kind === "mapbox" || /\{key\}/.test(a.input);
+    const m = this._modal("csrc", `<div class="sheet" style="width:min(620px,100%)" role="dialog" aria-label="Map source">
+      <div style="display:flex;justify-content:space-between;align-items:center"><div style="font-size:18px;font-weight:700">${a.s.id ? "Edit map source" : "Add a map source"}</div><button class="xbtn ghost sm" data-x>✕</button></div>
+      ${a.s.id ? "" : `<div class="xseg" style="margin-top:12px;flex-wrap:wrap">${kinds.map(([k, l]) => `<button class="${a.kind === k ? "on" : ""}" data-sk="${k}">${l}</button>`).join("")}</div>`}
+      <div class="sub" style="margin-top:10px;line-height:1.5">${help}</div>
+      ${a.kind === "arcgis" || a.kind === "xyz" ? `<div class="lbl">${a.kind === "arcgis" ? "Service address" : "Tile URL"}</div><input id="sx_url" style="width:100%;box-sizing:border-box" value="${this._esc(a.input)}" placeholder="${a.kind === "arcgis" ? "https://…/arcgis/rest/services/…/MapServer" : "https://…/{z}/{x}/{y}.jpg?key={key}"}" autocomplete="off">` : ""}
+      ${needKey ? `<div class="lbl">Key or token</div><input id="sx_key" type="password" style="width:100%;box-sizing:border-box" value="${this._esc(a.s.key || "")}" autocomplete="off">
+        <div class="sub" style="margin-top:4px">Stored with your map in Home Assistant. Browsers that open this page load tiles with it, so use a key limited to tile access.</div>` : ""}
+      <div class="row2" style="margin-top:4px"><div><div class="lbl">Name</div><input id="sx_name" style="width:100%;box-sizing:border-box" value="${this._esc(a.s.name)}" placeholder="e.g. State imagery 2023"></div>
+        <div><div class="lbl">Sharpest zoom level</div><input id="sx_max" type="number" min="10" max="23" style="width:90px" value="${a.s.maxNative || 19}"><div class="sub" style="margin-top:4px">Beyond this the sharpest tiles are enlarged.</div></div></div>
+      ${a.msg ? `<div class="${a.ok ? "sub" : "warn"}" style="margin-top:12px">${this._esc(a.msg)}</div>` : ""}
+      ${a.preview ? `<div class="lbl">Preview at your yard</div><img src="${this._esc(a.preview)}" alt="Preview tile" style="width:256px;height:256px;border-radius:10px;border:1px solid var(--line);background:#0f161c" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'warn',textContent:'That tile didn\\'t load. Check the address and key.'}))">` : ""}
+      <div style="display:flex;justify-content:space-between;gap:10px;margin-top:16px">${a.s.id ? `<button class="xbtn stop" data-sdel>Remove</button>` : "<span></span>"}
+        <div style="display:flex;gap:10px"><button class="xbtn" data-stest>Check</button><button class="xbtn go" data-ssave>${a.s.id ? "Save" : "Add"}</button></div></div></div>`, () => { this._addSrc = null; });
+    const read = () => {
+      const g = (id) => { const e = m.querySelector("#" + id); return e ? e.value.trim() : null; };
+      if (g("sx_url") != null) a.input = g("sx_url");
+      if (g("sx_key") != null) a.s.key = g("sx_key");
+      if (g("sx_name") != null) a.s.name = g("sx_name");
+      const mx = parseInt(g("sx_max"), 10); if (mx >= 10 && mx <= 23) a.s.maxNative = mx;
+    };
+    m.querySelectorAll("[data-sk]").forEach((b) => b.addEventListener("click", () => { read(); a.kind = b.dataset.sk; a.msg = ""; a.preview = null; this._renderAddSource(); }));
+    m.querySelector("[data-stest]").addEventListener("click", async () => { read(); await this._resolveSource(); this._renderAddSource(); });
+    m.querySelector("[data-ssave]").addEventListener("click", async () => {
+      read(); if (!(await this._resolveSource())) { this._renderAddSource(); return; }
+      const sat = this._sat(), s = a.s;
+      if (!s.id) { s.id = "s" + Date.now().toString(36); sat.sources.push(s); sat.layer = s.id; }
+      else sat.sources[sat.sources.findIndex((x) => x.id === s.id)] = s;
+      this._addSrc = null; this._modal("csrc", null); this._dirty = true; this._buildBases(); this._saveMap(); this._renderBody();
+    });
+    const del = m.querySelector("[data-sdel]"); if (del) del.addEventListener("click", () => {
+      if (!confirm(`Remove ${a.s.name}?`)) return;
+      const sat = this._sat(); sat.sources = sat.sources.filter((x) => x.id !== a.s.id); delete sat.offsets[a.s.id];
+      if (sat.layer === a.s.id) sat.layer = "esri";
+      this._addSrc = null; this._modal("csrc", null); this._dirty = true; this._buildBases(); this._saveMap(); this._renderBody();
+    });
+  }
+  /* Turn what was typed into a tile URL; for ArcGIS, read the service's own description. */
+  async _resolveSource() {
+    const a = this._addSrc, s = a.s; a.msg = ""; a.ok = false;
+    if (a.kind === "maptiler") { s.url = "https://api.maptiler.com/maps/satellite/256/{z}/{x}/{y}.jpg?key={key}"; s.maxNative = s.maxNative || 20; s.attribution = "© MapTiler © OpenStreetMap contributors"; s.name = s.name || "MapTiler satellite"; }
+    else if (a.kind === "mapbox") { s.url = "https://api.mapbox.com/v4/mapbox.satellite/{z}/{x}/{y}.jpg90?access_token={key}"; s.maxNative = s.maxNative || 22; s.attribution = "© Mapbox © OpenStreetMap contributors"; s.name = s.name || "Mapbox satellite"; }
+    else if (a.kind === "arcgis") {
+      const base = a.input.replace(/\/(tile\/.*|WMTS.*|\?.*)$/i, "").replace(/\/+$/, "");
+      if (!/^https:\/\/.+\/(MapServer|ImageServer)$/i.test(base)) { a.msg = "That doesn't look like an ArcGIS …/MapServer address."; return false; }
+      try {
+        const info = await (await fetch(base + "?f=json")).json();
+        if (info.error) throw new Error(info.error.message || "error");
+        const lods = (info.tileInfo && info.tileInfo.lods) || [];
+        if (!info.singleFusedMapCache && !lods.length) { a.msg = "This service isn't tiled, so it can't be used as a base map."; return false; }
+        const wkid = info.tileInfo && info.tileInfo.spatialReference && (info.tileInfo.spatialReference.latestWkid || info.tileInfo.spatialReference.wkid);
+        if (wkid && wkid !== 3857 && wkid !== 102100) { a.msg = `This service uses a different map projection (${wkid}). Look for a Web Mercator version of it.`; return false; }
+        s.url = base + "/tile/{z}/{y}/{x}";
+        s.maxNative = lods.length ? Math.max(...lods.map((l) => l.level)) : 19;
+        s.attribution = info.copyrightText || (info.documentInfo && info.documentInfo.Author) || "ArcGIS service";
+        s.name = s.name || (info.documentInfo && info.documentInfo.Title) || base.split("/").slice(-2, -1)[0];
+        a.ok = true; a.msg = `Found "${s.name}": sharpest at zoom ${s.maxNative}.`;
+      } catch (e) { a.msg = "Couldn't read that service (" + (e.message || e) + "). It may not allow access from other sites; try it as an 'Other tile URL' with /tile/{z}/{y}/{x} on the end."; return false; }
+    } else {
+      if (!/^https:\/\/.+\{z\}.+\{[xy]\}.+\{[xy]\}/.test(a.input)) { a.msg = "Use an https address with {z}, {x} and {y}."; return false; }
+      s.url = a.input; s.attribution = s.attribution || "Custom imagery"; s.name = s.name || "Custom imagery";
+    }
+    if (/\{key\}/.test(s.url) && !s.key) { a.msg = "This source needs a key or token."; return false; }
+    // preview: the tile under the yard at the sharpest level
+    const c = this._homeLatLng(), z = Math.min(s.maxNative || 19, 20), n = Math.pow(2, z);
+    const x = Math.floor((c[1] + 180) / 360 * n), lr = c[0] * Math.PI / 180, y = Math.floor((1 - Math.log(Math.tan(lr) + 1 / Math.cos(lr)) / Math.PI) / 2 * n);
+    a.preview = this._tileUrl(s).replace("{z}", z).replace("{x}", x).replace("{y}", y);
+    if (!a.msg) { a.ok = true; a.msg = "Looks right. Check the preview, then add it."; }
+    return true;
+  }
+  _sourcesCard() {
+    const sat = this._sat(), all = this._allSources();
+    return `<div class="card"><h3>Map sources</h3>
+      <div class="sub">Pick the sharpest imagery for your yard. State GIS offices often publish 3–6 inch aerial photos for free; add yours with <b>Add source</b>.</div>
+      <div style="margin-top:8px">${all.map((s) => `<div class="srcrow"><label class="chk" style="flex:1;min-width:0"><input type="radio" name="s_src" value="${s.id}" ${sat.layer === s.id ? "checked" : ""}> <span style="overflow:hidden;text-overflow:ellipsis">${this._esc(s.name)}</span></label>
+          <span class="sub">${s.note ? this._esc(s.note) : "to zoom " + (s.maxNative || 19)}${(sat.offsets[s.id] || [0, 0]).some((v) => v) ? " · lined up" : ""}</span>${s.custom ? `<button class="xbtn ghost sm" data-sedit="${s.id}">Edit</button>` : ""}</div>`).join("")}</div>
+      <button class="xbtn sm" id="s_addsrc" style="margin-top:10px">＋ Add source</button></div>`;
+  }
+
   _schedule() {
     const d = this._data; if (!d) return `<div class="muted">Loading…</div>`;
     const rows = d.schedules.map((x) => `<div class="xkv"><span style="color:var(--ink)">${this._esc(x.name)} · ${this._esc(x.type)}</span><span class="num">${this._esc(x.start_time)} · ${this._esc(x.duration)} · ${x.enabled ? '<span class="bad">on</span>' : "off"}</span></div>`).join("");
@@ -1987,11 +2212,7 @@ class WatershedPanel extends HTMLElement {
     return `<div class="ph"><div><h2>Settings</h2><div class="sub">Saved with your map. Watering control (off / dry run / live) is set in the integration's options.</div></div>
         <button class="xbtn go" id="setsave">${this._saveMsg || "Save settings"}</button></div>
       <div class="grid2" style="align-items:start"><div style="display:flex;flex-direction:column;gap:14px">
-      <div class="card"><h3>Map</h3>
-        <div class="field"><span class="lbl">Default base map</span><select id="s_base"><option value="osm">Streets (OpenStreetMap)</option><option value="esri">Satellite (Esri)</option><option value="custom">Satellite (custom URL)</option></select></div>
-        <div class="field"><span class="lbl">Custom satellite tile URL &mdash; use {z} {x} {y}, and {key} where your key goes</span><input id="s_url" placeholder="https://.../{z}/{x}/{y}?key={key}" value="${this._esc(sat.url || "")}"></div>
-        <div class="field"><span class="lbl">Key for the custom URL (stored in Home Assistant only)</span><input id="s_key" type="password" style="max-width:280px" value="${this._esc(sat.key || "")}"></div>
-      </div>
+      ${this._sourcesCard()}
       <div class="card"><h3>Irrigreen schedules</h3>
         <label class="chk"><input type="checkbox" id="s_hide" ${st.hideSchedules ? "checked" : ""}> Don't warn me about the controller's own schedules</label>
         ${this._schedule()}
@@ -2066,8 +2287,10 @@ class WatershedPanel extends HTMLElement {
   }
   _wireSettings() {
     const r = this.shadowRoot;
-    const base = r.getElementById("s_base"); if (!base) { const s = r.getElementById("showids"); if (s) s.addEventListener("click", () => { this._showIds = true; this._renderBody(); }); return; }
-    base.value = (this._map.satellite || {}).layer || "osm";
+    const base = r.getElementById("s_addsrc"); if (!base) { const s = r.getElementById("showids"); if (s) s.addEventListener("click", () => { this._showIds = true; this._renderBody(); }); return; }
+    base.addEventListener("click", () => this._openAddSource());
+    r.querySelectorAll("[data-sedit]").forEach((b) => b.addEventListener("click", () => this._openAddSource(this._sat().sources.find((x) => x.id === b.dataset.sedit))));
+    r.querySelectorAll('input[name="s_src"]').forEach((x) => x.addEventListener("change", () => { this._sat().layer = x.value; this._dirty = true; }));
     this._loadBackupCard();
     const si = r.getElementById("showids"); if (si) si.addEventListener("click", () => { this._showIds = true; this._renderBody(); });
     const hi = r.getElementById("hideids"); if (hi) hi.addEventListener("click", () => { this._showIds = false; this._renderBody(); });
@@ -2082,9 +2305,7 @@ class WatershedPanel extends HTMLElement {
     r.querySelectorAll('input[name="s_tm"]').forEach((x) => x.addEventListener("change", showMax));
     showMax();
     r.getElementById("setsave").addEventListener("click", () => {
-      this._map.satellite.layer = base.value;
-      this._map.satellite.url = r.getElementById("s_url").value.trim();
-      this._map.satellite.key = r.getElementById("s_key").value.trim();
+      const pick = r.querySelector('input[name="s_src"]:checked'); if (pick) this._sat().layer = pick.value;
       this._map.settings.hideSchedules = r.getElementById("s_hide").checked;
       const tm = (r.querySelector('input[name="s_tm"]:checked') || {}).value === "ft" ? "ft" : "psi";
       const psi = parseFloat(r.getElementById("s_psi").value), ftv = parseFloat(r.getElementById("s_ft").value);
@@ -2351,16 +2572,20 @@ class WatershedPanel extends HTMLElement {
   }
   _renderLayers() {
     const el = this.shadowRoot.getElementById("layers"); if (!el) return;
-    const ly = this._settings().layers, base = (this._map.satellite || {}).layer || "osm", hasCustom = !!(this._map.satellite || {}).url;
+    const ly = this._settings().layers, base = this._sat().layer || "osm", srcs = this._allSources(), cmp = this._cmp || {};
     const chip = (k, l) => `<button class="chip ${ly[k] ? "on" : ""}" data-ly="${k}">${ly[k] ? "✓ " : ""}${l}</button>`;
     // two groups that wrap as whole units, never mid-group
     el.innerHTML = `<span class="grp"><span>Show</span>${chip("zones", "Zones")}${chip("heads", "Heads")}${chip("areas", "Yard areas")}${chip("obstacles", "Obstacles")}</span>
       <span class="grp"><span>Map</span>
-      <button class="chip ${base === "osm" ? "on" : ""}" data-base="osm">Streets</button>
-      <button class="chip ${base === "esri" ? "on" : ""}" data-base="esri">Satellite</button>
-      ${hasCustom ? `<button class="chip ${base === "custom" ? "on" : ""}" data-base="custom">Custom</button>` : ""}</span>`;
+      ${srcs.map((x) => `<button class="chip ${base === x.id ? "on" : ""}" data-base="${x.id}">${this._esc(x.short || x.name)}</button>`).join("")}
+      ${this._edit && base !== "osm" ? `<button class="chip" id="alignbtn" title="Drag the photo to line it up with located heads and reference points">Line up photo…</button>` : ""}</span>
+      ${srcs.length > 2 ? `<span class="grp"><span>Compare</span><select id="cmpsel" aria-label="Second source to compare"><option value="">Off</option>${srcs.filter((x) => x.id !== base).map((x) => `<option value="${x.id}" ${cmp.id === x.id ? "selected" : ""}>${this._esc(x.short || x.name)}</option>`).join("")}</select>
+        ${cmp.id ? `<input type="range" id="cmpop" min="0" max="1" step="0.05" value="${cmp.opacity ?? 0.5}" aria-label="Compare opacity" style="width:110px">` : ""}</span>` : ""}`;
     el.querySelectorAll("[data-ly]").forEach((b) => b.addEventListener("click", () => { ly[b.dataset.ly] = !ly[b.dataset.ly]; this._dirty = true; this._applyLayers(); this._renderLayers(); this._renderMapToolbar(); }));
-    el.querySelectorAll("[data-base]").forEach((b) => b.addEventListener("click", () => { this._map.satellite.layer = b.dataset.base; this._dirty = true; this._applyBase(); this._renderLayers(); this._renderMapToolbar(); }));
+    el.querySelectorAll("[data-base]").forEach((b) => b.addEventListener("click", () => { if (this._align) this._endAlign(true); this._sat().layer = b.dataset.base; this._dirty = true; this._applyBase(); this._renderLayers(); this._renderMapToolbar(); }));
+    const ab = el.querySelector("#alignbtn"); if (ab) ab.addEventListener("click", () => this._align ? null : this._startAlign());
+    const cs = el.querySelector("#cmpsel"); if (cs) cs.addEventListener("change", () => { this._cmp = cs.value ? { id: cs.value, opacity: (this._cmp && this._cmp.opacity) ?? 0.5 } : null; this._applyBase(); this._renderLayers(); });
+    const co = el.querySelector("#cmpop"); if (co) co.addEventListener("input", () => { this._cmp.opacity = +co.value; if (this._cmpLayer) this._cmpLayer.setOpacity(+co.value); });
   }
   _applyLayers() {
     const m = this._lmap; if (!m) return; const ly = this._settings().layers;
@@ -2368,26 +2593,18 @@ class WatershedPanel extends HTMLElement {
       if (ly[k] && !m.hasLayer(g)) g.addTo(m); else if (!ly[k] && m.hasLayer(g)) m.removeLayer(g);
     }
   }
-  _applyBase() {
-    const m = this._lmap; if (!m || !this._bases) return;
-    const want = this._bases[(this._map.satellite || {}).layer] || this._bases.osm;
-    for (const t of Object.values(this._bases)) if (t !== want && m.hasLayer(t)) m.removeLayer(t);
-    if (!m.hasLayer(want)) want.addTo(m);
-  }
+
 
   _initMap() {
     const L = window.L, el = this.shadowRoot.getElementById("lmap"); if (!L || !el) return;
+    if (this._align) { this._align = null; }
     if (this._lmap) { this._lmap.remove(); this._lmap = null; }
     const center = this._homeLatLng();
     this._anchor = center;
-    const map = this._lmap = L.map(el, { center, zoom: 19, zoomControl: true, maxZoom: 22 });
-    const sat = this._map.satellite || {};
-    this._bases = {
-      osm: L.tileLayer(OSM_URL, { maxZoom: 22, maxNativeZoom: 19, attribution: "&copy; OpenStreetMap contributors" }),
-      esri: L.tileLayer(ESRI_URL, { maxZoom: 22, maxNativeZoom: 19, attribution: "Tiles &copy; Esri" }),
-    };
-    if (sat.url) this._bases.custom = L.tileLayer(sat.url.replace("{key}", encodeURIComponent(sat.key || "")), { maxZoom: 22, attribution: "Custom imagery" });
-    this._applyBase();
+    const map = this._lmap = L.map(el, { center, zoom: 19, zoomControl: true, maxZoom: 23 });
+    this._bases = null; this._buildBases();
+    map.on("zoomanim", (ev) => this._applyOffset(ev.zoom));
+    map.on("zoomend", () => this._applyOffset());
     this._lBound = L.layerGroup(); this._lObstacles = L.layerGroup(); this._lZones = L.layerGroup(); this._lHeads = L.layerGroup();
     this._lRing = L.layerGroup().addTo(map);
     this._lAnim = L.layerGroup().addTo(map);
@@ -2756,7 +2973,7 @@ class WatershedPanel extends HTMLElement {
       if (fitS && fitS.ids.has(h.id)) continue;
       const sel = h.id === this._selHead, un = h.zone == null, on = !un && running[h.zone];
       const fitHead = live && sel && this._isFitting();
-      const mk = L.marker([h.lat, h.lng], { draggable: moveable || fitHead, interactive: !meas, icon: L.divIcon({ className: "", html: `<div class="hd ${sel ? "sel" : ""} ${un ? "un" : ""} ${on ? "run" : ""}">${un ? "?" : h.zone}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(this._lHeads);
+      const mk = L.marker([h.lat, h.lng], { draggable: moveable || fitHead, interactive: !meas, icon: L.divIcon({ className: "", html: `<div class="hd ${sel ? "sel" : ""} ${un ? "un" : ""} ${on ? "run" : ""} ${h.located ? "loc" : ""}">${un ? "?" : h.zone}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(this._lHeads);
       this._headMk[h.id] = mk;
       if (meas || busy) continue;
       if (moveable) {

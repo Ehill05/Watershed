@@ -65,6 +65,12 @@ and a Stop all button, plus a Held chip when a condition is holding watering.
   address as odd or even (only that is stored) and an optional season (for example
   May 1 to Sep 30); outside it your own plan runs. A preview shows what each level
   does to this week's plan. Tiers export and import as files (your address setting is never exported).
+- **Map sources**: Streets, Esri World Imagery and USGS imagery built in; add your
+  own in Settings → Map sources: paste a state GIS office's ArcGIS imagery service
+  (Watershed reads its name, sharpest zoom and credit line), a MapTiler key, a Mapbox
+  token, or any tile URL. **Compare** lays a second source or year over the first with
+  an opacity slider, and **Line up photo…** (Map editor) drags or nudges imagery, in
+  steps down to an inch, to match your located heads; the offset is saved per source.
 - **Locate heads precisely** (Map editor, Heads, Locate…): either tape-measure from
   two or three reference points you mark on the map (house corners, a post), or use
   any RTK device Home Assistant knows the position of: drive an RTK mower (Yarbo or
