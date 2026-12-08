@@ -12,7 +12,7 @@
  */
 
 // Irrigreen spec: programmable throw 5-30 ft per head.
-const WS_VERSION = "0.25.0";
+const WS_VERSION = "0.25.1";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -495,6 +495,10 @@ class WatershedPanel extends HTMLElement {
         #lmap{width:100%;height:clamp(460px, calc(100vh - 300px), 1600px);border:1px solid var(--line);border-radius:12px;background:#0b1013;box-sizing:border-box;}
         .hd{width:22px;height:22px;border-radius:50%;background:var(--amber);color:#1b222a;font:700 12px Inter,sans-serif;display:flex;align-items:center;justify-content:center;border:2px solid #1b222a;box-shadow:0 0 0 1px #0007;}
         .hd.sel{border-color:var(--teal);box-shadow:0 0 0 2px var(--teal);}
+        /* Our tiles overlap by 1px (see _makeTiles), so they must blend normally: Leaflet's
+           default "plus-lighter" adds overlapping pixels together and draws bright lines. */
+        .leaflet-container .leaflet-imagery-pane img.leaflet-tile,.leaflet-container .leaflet-imagery2-pane img.leaflet-tile{mix-blend-mode:normal;}
+        .tilenote{position:absolute;left:50%;top:12px;transform:translateX(-50%);z-index:1000;max-width:min(520px,80%);background:#2a1416;color:#ffb3c1;border:1px solid #5a2231;border-radius:10px;padding:9px 12px;font-size:13px;line-height:1.4;}
         .hd.loc{box-shadow:0 0 0 3px #0b1013,0 0 0 5px #e8eef2;}
         .srcrow{display:flex;align-items:center;gap:10px;padding:7px 0;border-top:1px solid var(--line2);font-size:13px;} .srcrow:first-child{border-top:0;}
         .alignbox{position:absolute;right:12px;top:12px;z-index:1000;width:236px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;font-size:13px;box-shadow:0 8px 24px #0008;}
@@ -1996,7 +2000,14 @@ class WatershedPanel extends HTMLElement {
   _source(id) { return this._allSources().find((x) => x.id === id) || BASE_SOURCES[0]; }
   _tileUrl(src) { return String(src.url).replace("{key}", encodeURIComponent(src.key || "")); }
   _makeTiles(src, opts) {
-    return window.L.tileLayer(this._tileUrl(src), Object.assign({ maxZoom: 23, maxNativeZoom: src.maxNative || 19, attribution: src.attribution || src.name, pane: "imagery" }, opts || {}));
+    const L = window.L;
+    // Tiles drawn 1px larger than their slot so neighbours overlap. Browsers leave hairline
+    // gaps between tiles when they're scaled (zoomed past a source's sharpest level) or
+    // sit on a fractional pixel; the overlap hides them.
+    if (!L.SeamlessTileLayer) L.SeamlessTileLayer = L.TileLayer.extend({
+      _initTile(tile) { L.TileLayer.prototype._initTile.call(this, tile); const t = this.getTileSize(); tile.style.width = t.x + 1 + "px"; tile.style.height = t.y + 1 + "px"; },
+    });
+    return new L.SeamlessTileLayer(this._tileUrl(src), Object.assign({ maxZoom: 23, maxNativeZoom: src.maxNative || 19, attribution: src.attribution || src.name, pane: "imagery" }, opts || {}));
   }
   _buildBases() {
     const L = window.L, m = this._lmap; if (!m) return;
@@ -2004,6 +2015,8 @@ class WatershedPanel extends HTMLElement {
     for (const t of Object.values(this._bases || {})) if (m.hasLayer(t)) m.removeLayer(t);
     this._bases = {};
     for (const s of this._allSources()) this._bases[s.id] = this._makeTiles(s);
+    this._tileNote(null);
+    this._watchTiles();
     this._applyBase();
   }
   _applyBase() {
@@ -2027,7 +2040,8 @@ class WatershedPanel extends HTMLElement {
       const [e, n] = this._offsetOf(id); if (!e && !n) return "";
       const lat2 = c.lat + n / 111320, lng2 = c.lng + e / (111320 * Math.cos(c.lat * Math.PI / 180));
       const a = m.project(c, z), b = m.project([lat2, lng2], z);
-      return `translate(${(b.x - a.x).toFixed(2)}px, ${(b.y - a.y).toFixed(2)}px)`;
+      // whole pixels: a fractional shift is another source of seams
+      return `translate(${Math.round(b.x - a.x)}px, ${Math.round(b.y - a.y)}px)`;
     };
     m.getPane("imagery").style.transform = px(this._sat().layer);
     m.getPane("imagery2").style.transform = this._cmp && this._cmp.id ? px(this._cmp.id) : "";
@@ -2181,8 +2195,51 @@ class WatershedPanel extends HTMLElement {
     const c = this._homeLatLng(), z = Math.min(s.maxNative || 19, 20), n = Math.pow(2, z);
     const x = Math.floor((c[1] + 180) / 360 * n), lr = c[0] * Math.PI / 180, y = Math.floor((1 - Math.log(Math.tan(lr) + 1 / Math.cos(lr)) / Math.PI) / 2 * n);
     a.preview = this._tileUrl(s).replace("{z}", z).replace("{x}", x).replace("{y}", y);
+    // Ask for that tile, so a refused key shows the provider's own reason here.
+    const why = await this._tileProblem(a.preview);
+    if (why) { a.ok = false; a.msg = why; return false; }
     if (!a.msg) { a.ok = true; a.msg = "Looks right. Check the preview, then add it."; }
     return true;
+  }
+  /* Why a tile won't load, in words, or null if it loads (or the provider won't say). */
+  async _tileProblem(url) {
+    let r;
+    try { r = await fetch(url, { mode: "cors", credentials: "omit" }); }
+    catch (e) { return null; }      // provider doesn't allow reading the reply; the preview image still shows
+    if (r.ok) {
+      const t = r.headers.get("content-type") || "";
+      return /image/.test(t) || !t ? null : "The source answered, but not with an image. Check the address.";
+    }
+    let detail = "";
+    try { const txt = await r.text(); try { detail = JSON.parse(txt).message || ""; } catch (e) { detail = txt.slice(0, 160); } } catch (e) { /* none */ }
+    const hint = r.status === 401 ? "The key or token was refused. Copy it again from your account (for Mapbox, the default public token starting pk.)."
+      : r.status === 403 ? "The key works but isn't allowed from this address. If your token has URL restrictions, add your Home Assistant address, or use one without restrictions."
+      : r.status === 404 ? "There are no tiles at that address. Check it, or lower the sharpest zoom level."
+      : r.status === 429 ? "The provider's free allowance is used up for now."
+      : "The source refused the request.";
+    return `${hint} (HTTP ${r.status}${detail ? ": " + detail : ""})`;
+  }
+  /* On the map: if the chosen source's tiles keep failing, say so instead of showing a black map. */
+  _watchTiles() {
+    const m = this._lmap; if (!m || !this._bases) return;
+    for (const [id, layer] of Object.entries(this._bases)) {
+      if (layer._wsWatched) continue; layer._wsWatched = true;
+      let fails = 0, said = false;
+      layer.on("tileload", () => { fails = 0; if (said) { said = false; this._tileNote(null); } });
+      layer.on("tileerror", async (ev) => {
+        if (++fails < 3 || said || this._sat().layer !== id) return;
+        said = true;
+        const why = (ev.tile && ev.tile.src) ? await this._tileProblem(ev.tile.src) : null;
+        this._tileNote(`${this._source(id).name} isn't loading. ${why || "Check its address and key in Settings → Map sources."}`);
+      });
+    }
+  }
+  _tileNote(text) {
+    const host = this._lmap && this._lmap.getContainer(); if (!host) return;
+    let n = this.shadowRoot.getElementById("tilenote");
+    if (!text) { if (n) n.remove(); return; }
+    if (!n) { n = document.createElement("div"); n.id = "tilenote"; n.className = "tilenote"; host.appendChild(n); }
+    n.textContent = text;
   }
   _sourcesCard() {
     const sat = this._sat(), all = this._allSources();
@@ -2582,7 +2639,7 @@ class WatershedPanel extends HTMLElement {
       ${srcs.length > 2 ? `<span class="grp"><span>Compare</span><select id="cmpsel" aria-label="Second source to compare"><option value="">Off</option>${srcs.filter((x) => x.id !== base).map((x) => `<option value="${x.id}" ${cmp.id === x.id ? "selected" : ""}>${this._esc(x.short || x.name)}</option>`).join("")}</select>
         ${cmp.id ? `<input type="range" id="cmpop" min="0" max="1" step="0.05" value="${cmp.opacity ?? 0.5}" aria-label="Compare opacity" style="width:110px">` : ""}</span>` : ""}`;
     el.querySelectorAll("[data-ly]").forEach((b) => b.addEventListener("click", () => { ly[b.dataset.ly] = !ly[b.dataset.ly]; this._dirty = true; this._applyLayers(); this._renderLayers(); this._renderMapToolbar(); }));
-    el.querySelectorAll("[data-base]").forEach((b) => b.addEventListener("click", () => { if (this._align) this._endAlign(true); this._sat().layer = b.dataset.base; this._dirty = true; this._applyBase(); this._renderLayers(); this._renderMapToolbar(); }));
+    el.querySelectorAll("[data-base]").forEach((b) => b.addEventListener("click", () => { if (this._align) this._endAlign(true); this._tileNote(null); this._sat().layer = b.dataset.base; this._dirty = true; this._applyBase(); this._renderLayers(); this._renderMapToolbar(); }));
     const ab = el.querySelector("#alignbtn"); if (ab) ab.addEventListener("click", () => this._align ? null : this._startAlign());
     const cs = el.querySelector("#cmpsel"); if (cs) cs.addEventListener("change", () => { this._cmp = cs.value ? { id: cs.value, opacity: (this._cmp && this._cmp.opacity) ?? 0.5 } : null; this._applyBase(); this._renderLayers(); });
     const co = el.querySelector("#cmpop"); if (co) co.addEventListener("input", () => { this._cmp.opacity = +co.value; if (this._cmpLayer) this._cmpLayer.setOpacity(+co.value); });
