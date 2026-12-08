@@ -12,7 +12,7 @@
  */
 
 // Irrigreen spec: programmable throw 5-30 ft per head.
-const WS_VERSION = "0.26.2";
+const WS_VERSION = "0.27.0";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -24,7 +24,7 @@ const DEMO_DWELL = 6;        // seconds of demo time each zone waters
 const DEMO_PASSES = 2;       // passes shown per zone in the demo
 const FT_PER_M = 3.28084, M_PER_DEG = 111320;
 const OBSTACLE_TYPES = { house: "#8892a0", bed: "#7a9a5a", patio: "#b6a06a", other: "#9a7db0" };
-const DEFAULT_SETTINGS = { hideSchedules: false, shapeCCW: false, throwMode: "psi", psi: 60, throwFt: 30, layers: { heads: true, zones: true, areas: true, obstacles: true, throw: false } };
+const DEFAULT_SETTINGS = { layoutMethod: "watershed", hideSchedules: false, shapeCCW: false, throwMode: "psi", psi: 60, throwFt: 30, layers: { heads: true, zones: true, areas: true, obstacles: true, throw: false } };
 const DEFAULT_SCHED = { period: "week", windows: [{ start: "04:00", end: "07:00" }], allowed: { rule: "all", weekdays: [], interval: 1, anchor: null }, zones: {} };
 const RULE_LABELS = [["all", "Every allowed day"], ["odd", "Odd calendar days"], ["even", "Even calendar days"], ["weekdays", "Specific weekdays"], ["interval", "Every N days"]];
 const PRETTY = { grass_cool_weather: "Cool-season grass", grass_warm_weather: "Warm-season grass", sun_all: "Full sun", sun_partial: "Partial sun", sun_shade: "Shade" };
@@ -158,6 +158,22 @@ const AL = {
     return { x: a.x + t * ex, y: a.y + t * ey };
   },
   segDist(x, y, a, b) { const c = AL.closestOnSeg(x, y, a, b); return Math.hypot(c.x - x, c.y - y); },
+  /* A head snapped onto the lawn can land just inside an obstacle drawn up to the lawn
+     edge (a house wall). Move it to just outside that obstacle, when that's within tol
+     ft and still on the lawn; null if it can't be. */
+  clearOf(x, y, obstacles, P, tol) {
+    const inside = (px, py) => obstacles.some((o) => o.length >= 3 && AL.inPolyXY(px, py, o));
+    if (!inside(x, y)) return { x, y };
+    let best = null, bd = tol;
+    for (const o of obstacles) {
+      if (o.length < 3 || !AL.inPolyXY(x, y, o)) continue;
+      for (let i = 0; i < o.length; i++) { const c = AL.closestOnSeg(x, y, o[i], o[(i + 1) % o.length]), d = Math.hypot(c.x - x, c.y - y);
+        if (d > bd) continue;
+        const k = 0.1 / (d || 1e-9), q = d > 1e-9 ? { x: c.x + (c.x - x) * k, y: c.y + (c.y - y) * k } : null;
+        if (q && !inside(q.x, q.y) && (!P || AL.inPolyXY(q.x, q.y, P))) { bd = d; best = q; } }
+    }
+    return best;
+  },
   /* (x, y) itself when it's inside P. Otherwise - a head on, or just off, the lawn's
      edge - the nearest point of P's outline nudged just inside it, when that's within
      tol ft. null when it's farther than that. */
@@ -330,6 +346,406 @@ const AL = {
       if (!push[k]) return p;
       const vx = p.x - h.x, vy = p.y - h.y, d = Math.hypot(vx, vy) || 1e-9;
       return { x: p.x + vx / d * push[k], y: p.y + vy / d * push[k] };
+    });
+  },
+};
+
+/* Auto-layout by segmentation ("watershed" / zones of influence), the way an image
+   pipeline would do it:
+     1. rasterize the lawn (each head's yard area, minus obstacles) at `res` ft
+     2. per head, which pixels it can spray in a straight line within its reach
+     3. label each pixel with the head that reaches it most comfortably
+        (distance / reach; equal reach -> halfway line)
+     4. clean the labels: islands go to the next-best head, 3x3 majority smoothing
+     5. convert each region to the controller's format: one distance per direction
+        (the farthest pixel of the region along each ray), simplified to the point cap
+   The outline is built in strictly increasing angle around the head with the head
+   itself inserted wherever the region has no ground, so it is always a simple
+   (non-crossing) polygon. */
+const OVERLAP_FT = 0.25, EDGE_FT = 0.15;
+const ALR = {
+  // Polar line-of-sight table for one head: farthest reach per direction bin.
+  sightTable(h, obstacles, nb) {
+    const t = new Float32Array(nb), R = h.maxR || MAX_THROW_FT;
+    for (let k = 0; k < nb; k++) {
+      const th = (k + 0.5) * 2 * Math.PI / nb, dx = Math.cos(th), dy = Math.sin(th);
+      let r = R;
+      if (h.piece && h.piece.length >= 3) r = Math.min(r, AL.reachIn(h.piece, h.x, h.y, dx, dy, 3));
+      if (obstacles) for (const ob of obstacles) if (ob.length >= 3) r = Math.min(r, AL.rayToPoly(h.x, h.y, dx, dy, ob));
+      t[k] = r;
+    }
+    return t;
+  },
+  layout(heads, obstacles, opt) {
+    opt = opt || {};
+    const g = opt.res || 0.25, NB = 3600, live = heads.filter((h) => !h.skip);
+    if (!live.length) return { polys: {} };
+    // bounds: every head's reach circle
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const h of live) { const R = h.maxR || MAX_THROW_FT; x0 = Math.min(x0, h.x - R); y0 = Math.min(y0, h.y - R); x1 = Math.max(x1, h.x + R); y1 = Math.max(y1, h.y + R); }
+    x0 -= g; y0 -= g;
+    const W = Math.ceil((x1 - x0) / g) + 2, H = Math.ceil((y1 - y0) / g) + 2;
+    const sight = live.map((h) => ALR.sightTable(h, obstacles, NB));
+    const binOf = (dx, dy) => { let a = Math.atan2(dy, dx); if (a < 0) a += 2 * Math.PI; return Math.min(NB - 1, Math.floor(a / (2 * Math.PI) * NB)); };
+    // exact straight-line test, used where neighbouring direction bins disagree
+    // (beside a corner) so a pixel is never lost to the binning
+    const exact = (k, px, py) => {
+      const h = live[k], dx = px - h.x, dy = py - h.y, d = Math.hypot(dx, dy), ux = dx / d, uy = dy / d;
+      if (d > (h.maxR || MAX_THROW_FT)) return false;
+      if (obstacles) for (const ob of obstacles) if (ob.length >= 3 && AL.rayToPoly(h.x, h.y, ux, uy, ob) < d - 1e-6) return false;
+      if (h.piece && h.piece.length >= 3 && AL.reachIn(h.piece, h.x, h.y, ux, uy, 3) < d - 1e-6) return false;
+      return true;
+    };
+    const sees = (k, px, py) => {
+      const h = live[k], dx = px - h.x, dy = py - h.y, d = Math.hypot(dx, dy);
+      if (d < 1e-9) return true;
+      const b = binOf(dx, dy), t = sight[k], r0 = t[b], r1 = t[(b + 1) % NB], r2 = t[(b + NB - 1) % NB];
+      const lo = Math.min(r0, r1, r2), hi = Math.max(r0, r1, r2);
+      if (d <= lo) return true;
+      if (d > hi) return false;
+      return exact(k, px, py);
+    };
+    const score = (k, px, py) => Math.hypot(px - live[k].x, py - live[k].y) / (live[k].maxR || MAX_THROW_FT);
+    // 3. label
+    const lab = new Int16Array(W * H).fill(-1);
+    const best = new Float32Array(W * H).fill(Infinity);
+    live.forEach((h, k) => {
+      const R = h.maxR || MAX_THROW_FT;
+      const i0 = Math.max(0, Math.floor((h.x - R - x0) / g)), i1 = Math.min(W - 1, Math.ceil((h.x + R - x0) / g));
+      const j0 = Math.max(0, Math.floor((h.y - R - y0) / g)), j1 = Math.min(H - 1, Math.ceil((h.y + R - y0) / g));
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const px = x0 + (i + 0.5) * g, py = y0 + (j + 0.5) * g, q = g * 0.4;
+        if (!sees(k, px, py) && !sees(k, px - q, py - q) && !sees(k, px + q, py - q) && !sees(k, px - q, py + q) && !sees(k, px + q, py + q)) continue;
+        const s = score(k, px, py), idx = j * W + i;
+        if (s < best[idx] - 1e-9) { best[idx] = s; lab[idx] = k; }
+      }
+    });
+    const cx = (i) => x0 + (i + 0.5) * g, cy = (j) => y0 + (j + 0.5) * g;
+    const nextBest = (idx, not) => {
+      const i = idx % W, j = (idx - i) / W, px = cx(i), py = cy(j);
+      let bk = -1, bs = Infinity;
+      for (let k = 0; k < live.length; k++) { if (k === not || !sees(k, px, py)) continue; const s = score(k, px, py); if (s < bs) { bs = s; bk = k; } }
+      return bk;
+    };
+    // 4a. islands: every pixel of a head's label that isn't connected to its main
+    //     region goes to the next-best head that can water it
+    const fixIslands = () => {
+      const comp = new Int32Array(W * H).fill(-1);
+      let nc = 0; const compLab = [], compSize = [], compPix = [];
+      for (let idx = 0; idx < W * H; idx++) {
+        if (lab[idx] < 0 || comp[idx] >= 0) continue;
+        const L = lab[idx], stack = [idx], pix = []; comp[idx] = nc;
+        while (stack.length) {
+          const p = stack.pop(); pix.push(p); const i = p % W, j = (p - i) / W;
+          if (i > 0 && comp[p - 1] < 0 && lab[p - 1] === L) { comp[p - 1] = nc; stack.push(p - 1); }
+          if (i < W - 1 && comp[p + 1] < 0 && lab[p + 1] === L) { comp[p + 1] = nc; stack.push(p + 1); }
+          if (j > 0 && comp[p - W] < 0 && lab[p - W] === L) { comp[p - W] = nc; stack.push(p - W); }
+          if (j < H - 1 && comp[p + W] < 0 && lab[p + W] === L) { comp[p + W] = nc; stack.push(p + W); }
+        }
+        compLab.push(L); compSize.push(pix.length); compPix.push(pix); nc++;
+      }
+      // main component per head: the one nearest the head (normally under it)
+      const main = live.map((h, k) => {
+        let bc = -1, bd = Infinity;
+        for (let c = 0; c < nc; c++) {
+          if (compLab[c] !== k) continue;
+          let dmin = Infinity;
+          for (const p of compPix[c]) { const i = p % W, j = (p - i) / W, d = Math.hypot(cx(i) - h.x, cy(j) - h.y); if (d < dmin) dmin = d; if (dmin < g) break; }
+          if (dmin < bd - 1e-9 || (Math.abs(dmin - bd) < 1e-9 && compSize[c] > compSize[bc])) { bd = dmin; bc = c; }
+        }
+        return bc;
+      });
+      let moved = 0;
+      for (let c = 0; c < nc; c++) {
+        const k = compLab[c]; if (c === main[k]) continue;
+        for (const p of compPix[c]) { const nk = nextBest(p, k); if (nk >= 0) { lab[p] = nk; moved++; } }
+      }
+      return moved;
+    };
+    // 4b. 3x3 majority smoothing (a pixel only changes to a head that can water it)
+    const smooth = () => {
+      const out = lab.slice(); let changed = 0;
+      for (let j = 1; j < H - 1; j++) for (let i = 1; i < W - 1; i++) {
+        const idx = j * W + i, L = lab[idx]; if (L < 0) continue;
+        const cnt = new Map();
+        for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+          if (!di && !dj) continue; const v = lab[idx + dj * W + di]; if (v >= 0) cnt.set(v, (cnt.get(v) || 0) + 1);
+        }
+        let bv = L, bc = cnt.get(L) || 0;
+        for (const [v, c] of cnt) if (c > bc) { bv = v; bc = c; }
+        if (bv !== L && bc >= 5 && sees(bv, cx(i), cy(j))) { out[idx] = bv; changed++; }
+      }
+      lab.set(out); return changed;
+    };
+    fixIslands();
+    for (let pass = 0; pass < 2; pass++) { if (!smooth()) break; }
+    for (let pass = 0; pass < 3; pass++) { if (!fixIslands()) break; }
+    // 5. convert each region to one distance per direction, then to the point cap
+    const polys = {};
+    const labelAt = (x, y) => { const i = Math.floor((x - x0) / g), j = Math.floor((y - y0) / g); return (i < 0 || j < 0 || i >= W || j >= H) ? -1 : lab[j * W + i]; };
+    const STEPS = 1440, TAU = 2 * Math.PI, pad = g * 0.71;
+    live.forEach((h, k) => {
+      // farthest edge of the head's own pixels in each direction bin; a pixel counts in
+      // every bin its footprint touches, so the outline can never cut a corner off one
+      const R = h.maxR || MAX_THROW_FT, pix = [], far = new Float64Array(STEPS);
+      const i0 = Math.max(0, Math.floor((h.x - R - x0) / g)), i1 = Math.min(W - 1, Math.ceil((h.x + R - x0) / g));
+      const j0 = Math.max(0, Math.floor((h.y - R - y0) / g)), j1 = Math.min(H - 1, Math.ceil((h.y + R - y0) / g));
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        if (lab[j * W + i] !== k) continue;
+        const dx = cx(i) - h.x, dy = cy(j) - h.y, d = Math.hypot(dx, dy);
+        pix.push(dx, dy);
+        if (d < pad) continue;
+        let a = Math.atan2(dy, dx); if (a < 0) a += TAU;
+        const half = Math.asin(Math.min(1, pad / d));
+        const s0 = Math.floor((a - half) / TAU * STEPS), s1 = Math.floor((a + half) / TAU * STEPS);
+        for (let s2 = s0; s2 <= s1; s2++) { const b = ((s2 % STEPS) + STEPS) % STEPS; if (d + pad > far[b]) far[b] = d + pad; }
+      }
+      // right by its own head the ground is always its own (nobody else is nearer for
+      // their reach), so cover the first 1.5 ft it can see in every direction - a head on
+      // the lawn edge otherwise leaves thin wedges beside itself
+      for (let b = 0; b < STEPS; b++) {
+        const sb = sight[k][Math.min(NB - 1, Math.floor((b + 0.5) / STEPS * NB))], near = Math.min(sb, 1.5);
+        if (near > 0.3 && near > far[b]) far[b] = near;
+      }
+      // close notches narrower than ~2 degrees (dilate, then erode): a seam that runs
+      // across the 3 in squares otherwise comes out as a little staircase. Only ever
+      // adds ground, so nothing the head owns is lost.
+      { const HW = 4, dil = new Float64Array(STEPS), clo = new Float64Array(STEPS);
+        for (let b = 0; b < STEPS; b++) { let m = 0; for (let q = -HW; q <= HW; q++) m = Math.max(m, far[(b + q + STEPS) % STEPS]); dil[b] = m; }
+        for (let b = 0; b < STEPS; b++) { let m = Infinity; for (let q = -HW; q <= HW; q++) m = Math.min(m, dil[(b + q + STEPS) % STEPS]); clo[b] = Math.max(far[b], m); }
+        far.set(clo); }
+      // two corners per bin (its start and end angle), pushed out so the chord between
+      // them still clears the bin's farthest point
+      const prof = [], sec = 1 / Math.cos(Math.PI / STEPS);
+      for (let b = 0; b < STEPS; b++) {
+        let rmax = 0, rcap = Infinity;
+        // (one bin either side too: along a shadow edge the line of sight changes inside a bin)
+        // rcap, the least of them, limits how far a corner may later be pushed out there
+        for (let q = Math.floor((b - 1) / STEPS * NB); q <= Math.floor((b + 2) / STEPS * NB); q++) { const v = sight[k][(q % NB + NB) % NB]; rmax = Math.max(rmax, v); rcap = Math.min(rcap, v); }
+        // a pixel's corner may stick past the lawn edge; the outline stops at it
+        const r = far[b] ? Math.min(far[b] * sec, rmax + EDGE_FT) : 0;
+        const edge = r > 0 && r >= rmax - 0.3;   // stops at the lawn edge, an obstacle or the throw
+        rcap = Math.max(rcap, Math.min(r, rmax));
+        prof.push({ th: b / STEPS * TAU + 1e-7, r, rmax, rcap, edge }, { th: (b + 1) / STEPS * TAU - 1e-7, r, rmax, rcap, edge });
+      }
+      polys[h.id] = ALR.toRing(h, prof, opt.maxPoints || MAX_POINTS, pix, g);
+    });
+    return { polys, grid: { x0, y0, g, W, H, lab }, heads: live };
+  },
+  /* Profile (angle, r) -> outline with at most `cap` points. Angles increase all the
+     way round; where the region has no ground the head itself is a vertex, so the
+     polygon never crosses itself. */
+  toRing(h, prof, cap, pix, g) {
+    const MINR = 0.3, n = prof.length;
+    if (!prof.some((p) => p.r > MINR)) return [];
+    // start at a gap if there is one, so the ring opens and closes on the head
+    let start = 0;
+    const gi = prof.findIndex((p) => p.r <= MINR);
+    if (gi >= 0) start = gi;
+    const pts = [];
+    let inGap = prof[start].r <= MINR;
+    if (inGap) pts.push({ x: h.x, y: h.y, head: true });
+    for (let s = 0; s < n; s++) {
+      const p = prof[(start + s) % n];
+      if (p.r <= MINR) { if (!inGap) { pts.push({ x: h.x, y: h.y, head: true }); inGap = true; } continue; }
+      inGap = false;
+      pts.push({ x: h.x + Math.cos(p.th) * p.r, y: h.y + Math.sin(p.th) * p.r, th: p.th, rmax: p.rmax, rcap: p.rcap, edge: p.edge });
+    }
+    // simplify (keeps order, so the outline stays simple), tightest tolerance that fits
+    // leave some of the point budget for the refinement below
+    const target = Math.max(8, cap - 12);
+    // start at ~5 in: finer than that only traces the 3 in squares as a staircase
+    let tol = 0.4, ring = ALR.simplify(pts, tol, h);
+    while (ring.length > target && tol < 50) { tol *= 1.25; ring = ALR.simplify(pts, tol, h); }
+    // push corners out (along their own direction) so the straight edges cover the
+    // ground they replaced; never past what the head can reach in that direction
+    // the outline must still contain every profile point (so every owned pixel). Where
+    // it can't (the corner would go past the head's throw), spend a spare point there.
+    const flat = [];
+    // (at the head's limit, its true throw is the target; the extra edge allowance is slack)
+    for (const p of pts) if (!p.head) {
+      const vx = p.x - h.x, vy = p.y - h.y, d = Math.hypot(vx, vy) || 1e-9, t = p.rmax != null ? Math.min(d, p.rmax) : d;
+      flat.push(vx / d * t, vy / d * t);
+    }
+    const mp = Math.max(1, tol * 3);
+    let out = ALR.coverPixels(h, ring, flat, 0, mp);
+    for (let guard = 0; guard < cap && ring.length < cap; guard++) {
+      const w = ALR.worstShort(h, out, pts, new Set(ring));
+      if (!w || w.short < 0.04) break;
+      const at = pts.indexOf(w.p); if (at < 0) break;
+      // insert in profile order (the ring may start anywhere in the profile)
+      const order = ring.map((q) => pts.indexOf(q)), N = pts.length;
+      let pos = -1;
+      for (let k = 0; k < ring.length; k++) {
+        const a = order[k], b = order[(k + 1) % ring.length];
+        if ((at - a + N) % N < (b - a + N) % N || ring.length === 1) { pos = k + 1; break; }
+      }
+      if (pos < 0) break;
+      ring.splice(pos, 0, w.p);
+      out = ALR.coverPixels(h, ring, flat, 0, mp);
+    }
+    ring = out;
+    return AL.reinforce(ring.map((p) => ({ x: p.x, y: p.y })), 8, cap);
+  },
+  // RDP on a closed ring: split at the two points farthest apart, simplify both halves.
+  simplify(pts, tol, h) {
+    if (pts.length <= 3) return pts.slice();
+    let a = 0, b = 1, bd = -1;
+    for (let i = 0; i < pts.length; i += Math.max(1, pts.length >> 6)) for (let j = 0; j < pts.length; j++) {
+      const d = (pts[i].x - pts[j].x) ** 2 + (pts[i].y - pts[j].y) ** 2; if (d > bd) { bd = d; a = i; b = j; }
+    }
+    if (a > b) [a, b] = [b, a];
+    const left = pts.slice(a, b + 1), right = pts.slice(b).concat(pts.slice(0, a + 1));
+    const keepHead = (seg) => {    // head vertices are always kept (they mark a gap)
+      const out = []; let last = 0;
+      for (let i = 1; i < seg.length; i++) if (seg[i].head || i === seg.length - 1) { const part = h ? ALR.rdpRadial(seg.slice(last, i + 1), tol, h) : AL.rdp(seg.slice(last, i + 1), tol); out.push(...part.slice(0, -1)); last = i; }
+      out.push(seg[seg.length - 1]); return out;
+    };
+    const L = keepHead(left), Rr = keepHead(right);
+    return L.slice(0, -1).concat(Rr.slice(0, -1));
+  },
+  /* RDP where the error is measured along the head's own direction (how far short of,
+     or past, the point the straight edge is when looking from the head). Plain RDP
+     measures square to the edge, which lets an edge running nearly towards the head
+     cut deep into the ground beside it. */
+  rdpRadial(seg, tol, h) {
+    if (seg.length <= 2) return seg.slice();
+    const A = seg[0], B = seg[seg.length - 1], ex = B.x - A.x, ey = B.y - A.y;
+    // an edge out from the head can't be pushed out afterwards, so it's held tighter
+    if (A.head || B.head) return AL.rdp(seg, tol / 3);
+    let wi = -1, we = tol;
+    for (let i = 1; i < seg.length - 1; i++) {
+      const q = seg[i], ux = q.x - h.x, uy = q.y - h.y, d = Math.hypot(ux, uy) || 1e-9;
+      const den = (ux / d) * ey - (uy / d) * ex;
+      let err;
+      // plain distance to the edge's line, unless looking from the head shows a larger
+      // miss AND the edge isn't running almost straight out from the head (where a
+      // sideways miss of an inch would read as feet)
+      const L = Math.hypot(ex, ey) || 1e-9, perp = Math.abs((q.x - A.x) * ey - (q.y - A.y) * ex) / L;
+      if (Math.abs(den) < 1e-9) err = perp;
+      // a point beyond the edge (d > r) is pushed out to afterwards, so it may miss by
+      // twice as much as one the edge passes outside of (that would be overspray)
+      // and where the point is the lawn edge, an obstacle or the throw (not a neighbour),
+      // passing outside it is overspray, so that is held to half
+      else { const r = ((A.x - h.x) * ey - (A.y - h.y) * ex) / den; err = r <= 0 ? Infinity : Math.min(d > r ? (d - r) / 2 : (r - d) * (q.edge ? 2 : 1), perp * 3); }
+      if (err > we) { we = err; wi = i; }
+    }
+    if (wi < 0) return [A, B];
+    // an edge that would pass behind the head (the stretch covers half a turn or more):
+    // split it in the middle, not one point at a time
+    if (we === Infinity) wi = seg.length >> 1;
+    const L = ALR.rdpRadial(seg.slice(0, wi + 1), tol, h), R = ALR.rdpRadial(seg.slice(wi), tol, h);
+    return L.slice(0, -1).concat(R);
+  },
+  cover(h, ring, pts, tol) {
+    const idx = ring.map((p) => pts.indexOf(p)), n = ring.length;
+    if (idx.some((i) => i < 0) || n < 3) return ring;
+    const push = new Array(n).fill(0);
+    for (let k = 0; k < n; k++) {
+      const A = ring[k], B = ring[(k + 1) % n]; if (A.head || B.head) continue;
+      const ex = B.x - A.x, ey = B.y - A.y, L = Math.hypot(ex, ey) || 1e-9, nx = ey / L, ny = -ex / L;
+      const side = Math.sign((A.x - h.x) * nx + (A.y - h.y) * ny) || 1;
+      let worst = 0;
+      for (let i = (idx[k] + 1) % pts.length; i !== idx[(k + 1) % n]; i = (i + 1) % pts.length) {
+        const q = pts[i]; if (q.head) continue;
+        const out = ((q.x - A.x) * nx + (q.y - A.y) * ny) * side; if (out > worst) worst = out;
+      }
+      worst = Math.min(worst, tol);
+      push[k] = Math.max(push[k], worst); push[(k + 1) % n] = Math.max(push[(k + 1) % n], worst);
+    }
+    return ring.map((p, k) => {
+      if (!push[k] || p.head) return { x: p.x, y: p.y, head: p.head, rmax: p.rmax };
+      const vx = p.x - h.x, vy = p.y - h.y, d = Math.hypot(vx, vy) || 1e-9;
+      // straight edges across a curve at the head's limit may poke out by an inch or two
+      const nd = Math.min(d + push[k], p.rmax != null ? Math.max(d, p.rmax + EDGE_FT) : d + push[k]);
+      return { x: h.x + vx / d * nd, y: h.y + vy / d * nd, rmax: p.rmax };
+    });
+  },
+  // the profile point furthest outside the outline (looking from the head)
+  worstShort(h, ring, pts, skip) {
+    const n = ring.length, TAU = 2 * Math.PI, norm = (a) => (a % TAU + TAU) % TAU;
+    const ang = ring.map((p) => p.head ? null : norm(Math.atan2(p.y - h.y, p.x - h.x)));
+    let best = null;
+    for (const q of pts) {
+      if (q.head || (skip && skip.has(q))) continue;
+      const dx = q.x - h.x, dy = q.y - h.y, d0 = Math.hypot(dx, dy); if (d0 < 1e-9) continue;
+      const d = q.rmax != null ? Math.min(d0, q.rmax) : d0;
+      const th = norm(Math.atan2(dy, dx)), ux = dx / d0, uy = dy / d0, qx = h.x + ux * d, qy = h.y + uy * d;
+      for (let k = 0; k < n; k++) {
+        const a = ang[k], b = ang[(k + 1) % n]; if (a == null || b == null) continue;
+        const span = norm(b - a); if (span > Math.PI || norm(th - a) > span + 1e-12) continue;
+        const A = ring[k], B = ring[(k + 1) % n], ex = B.x - A.x, ey = B.y - A.y, den = ux * ey - uy * ex;
+        if (Math.abs(den) < 1e-12) break;
+        const r = ((A.x - h.x) * ey - (A.y - h.y) * ex) / den, L = Math.hypot(ex, ey) || 1e-9;
+        const out = ((qx - A.x) * ey - (qy - A.y) * ex) / L * Math.sign((A.x - h.x) * ey - (A.y - h.y) * ex || 1);
+        // ranked by the true width of the miss (square to the edge), so the point budget
+        // goes to the widest misses first
+        let sh = Math.min(d - r, Math.max(0, out));
+        // at the lawn edge, an obstacle or the throw, an edge passing more than ~2 in
+        // outside the point is overspray: that point is wanted as a corner too
+        if (q.edge && r - d0 > 0.2) sh = Math.max(sh, Math.min(r - d0, Math.max(0, -out)) - 0.2);
+        if (!best || sh > best.short) best = { p: q, short: sh };
+        break;
+      }
+    }
+    return best;
+  },
+  /* Guarantee: every pixel the head owns lies inside its outline. The outline is
+     star-shaped around the head, so for each pixel find the edge in its direction; if
+     the pixel (plus half a diagonal) is beyond it, scale that edge's two corners out
+     from the head until it isn't - never past what the head can reach there. */
+  coverPixels(h, ring, pix, g, maxPush) {
+    const n = ring.length; if (n < 3) return ring;
+    const TAU = 2 * Math.PI, NB = 720, norm = (a) => (a % TAU + TAU) % TAU;
+    const ang = ring.map((p) => p.head ? null : norm(Math.atan2(p.y - h.y, p.x - h.x)));
+    const bins = Array.from({ length: NB }, () => []);
+    for (let k = 0; k < n; k++) {
+      const a = ang[k], b = ang[(k + 1) % n]; if (a == null || b == null) continue;
+      const span = norm(b - a); if (span > Math.PI) continue;
+      const b0 = Math.floor(a / TAU * NB), nb = Math.ceil(span / TAU * NB) + 1;
+      for (let t = 0; t <= nb; t++) bins[(b0 + t) % NB].push(k);
+    }
+    const f = new Float64Array(n).fill(1), pad = g;
+    for (let q = 0; q < pix.length; q += 2) {
+      const dx = pix[q], dy = pix[q + 1], d = Math.hypot(dx, dy); if (d < 1e-9) continue;
+      const th = norm(Math.atan2(dy, dx)), ux = dx / d, uy = dy / d;
+      for (const k of bins[Math.min(NB - 1, Math.floor(th / TAU * NB))]) {
+        const a = ang[k], span = norm(ang[(k + 1) % n] - a);
+        if (norm(th - a) > span + 1e-12) continue;
+        const A = ring[k], B = ring[(k + 1) % n], ex = B.x - A.x, ey = B.y - A.y;
+        const den = ux * ey - uy * ex; if (Math.abs(den) < 1e-12) continue;
+        const r = ((A.x - h.x) * ey - (A.y - h.y) * ex) / den;
+        if (r > 1e-9 && d + pad > r + 1e-9) {
+          // first try moving only the corner nearer the head (on an edge running out from
+          // the head, that's the one the miss is beside; moving the far one would spray
+          // past it), else move both
+          const k2 = (k + 1) % n, inner = Math.hypot(A.x - h.x, A.y - h.y) <= Math.hypot(B.x - h.x, B.y - h.y) ? k : k2;
+          const I = ring[inner], O = inner === k ? B : A, di = Math.hypot(I.x - h.x, I.y - h.y) || 1e-9;
+          // (the push limit is for moving both corners; one corner alone, within what its
+          // head can reach, only moves the edge over ground the head can water)
+          const capI = I.rcap != null ? I.rcap : I.rmax;
+          const limI = capI != null ? Math.max(di, capI + EDGE_FT) : di + (maxPush || 0);
+          const rAt = (sc) => { const ix = h.x + (I.x - h.x) * sc, iy = h.y + (I.y - h.y) * sc, fx = O.x - ix, fy = O.y - iy, dd = ux * fy - uy * fx;
+            return Math.abs(dd) < 1e-12 ? 0 : ((ix - h.x) * fy - (iy - h.y) * fx) / dd; };
+          const sMax = limI / di;
+          // only for an edge running roughly out from the head (within ~17 degrees);
+          // across the head's view, moving one corner far would bulge the edge
+          const L2 = Math.hypot(ex, ey) || 1e-9, sinPhi = Math.abs(((I.x - h.x) * ey - (I.y - h.y) * ex) / (di * L2));
+          if (sinPhi < 0.3 && sMax > 1 && rAt(sMax) >= d + pad) {
+            let lo = 1, hi = sMax; for (let it = 0; it < 30; it++) { const mid = (lo + hi) / 2; if (rAt(mid) >= d + pad) hi = mid; else lo = mid; }
+            if (hi > f[inner]) f[inner] = hi;
+          } else { const need = (d + pad) / r; if (need > f[k]) f[k] = need; if (need > f[k2]) f[k2] = need; }
+        }
+        break;
+      }
+    }
+    return ring.map((p, k) => {
+      if (p.head || f[k] <= 1) return p;
+      const vx = p.x - h.x, vy = p.y - h.y, d = Math.hypot(vx, vy) || 1e-9;
+      const cap = p.rcap != null ? p.rcap : p.rmax;
+      const lim = cap != null ? Math.max(d, cap + EDGE_FT) : d * f[k];
+      const nd = Math.min(d * f[k], lim, maxPush != null ? d + maxPush : Infinity);
+      return { x: h.x + vx / d * nd, y: h.y + vy / d * nd, rmax: p.rmax, rcap: p.rcap };
     });
   },
 };
@@ -2346,13 +2762,26 @@ class WatershedPanel extends HTMLElement {
       return /image/.test(t) || !t ? null : "The source answered, but not with an image. Check the address.";
     }
     let detail = "";
-    try { const txt = await r.text(); try { detail = JSON.parse(txt).message || ""; } catch (e) { detail = txt.slice(0, 160); } } catch (e) { /* none */ }
+    try {
+      const txt = await r.text();
+      try { const j = JSON.parse(txt); detail = j.message || (j.error && (j.error.message || j.error)) || ""; }
+      catch (e) { detail = WatershedPanel._plainText(txt); }
+    } catch (e) { /* none */ }
+    if (typeof detail !== "string") detail = "";
     const hint = r.status === 401 ? "The key or token was refused. Copy it again from your account (for Mapbox, the default public token starting pk.)."
       : r.status === 403 ? "The key works but isn't allowed here. If your token has URL restrictions, add your Home Assistant address. Some providers also need a payment method for this kind of tile (Mapbox's raster tiles do; Watershed's Mapbox option uses tiles that don't)."
       : r.status === 404 ? "There are no tiles at that address. Check it, or lower the sharpest zoom level."
       : r.status === 429 ? "The provider's free allowance is used up for now."
       : "The source refused the request.";
     return `${hint} (HTTP ${r.status}${detail ? ": " + detail : ""})`;
+  }
+  /* A server's error page as one short readable line: its title (or first heading),
+     else its text with the markup taken out. */
+  static _plainText(txt) {
+    const pick = (re) => { const m = re.exec(txt); return m ? m[1] : ""; };
+    let t = /<[a-z!]/i.test(txt) ? (pick(/<title[^>]*>([\s\S]*?)<\/title>/i) || pick(/<h1[^>]*>([\s\S]*?)<\/h1>/i) || txt.replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")) : txt;
+    t = t.replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#?\w+;/g, " ").replace(/\s+/g, " ").trim();
+    return t.length > 120 ? t.slice(0, 117) + "..." : t;
   }
   /* On the map: if the chosen source's tiles keep failing, say so instead of showing a black map. */
   _watchTiles() {
@@ -3631,13 +4060,18 @@ class WatershedPanel extends HTMLElement {
         if (sn) { const d = Math.hypot(sn.x - h.x, sn.y - h.y); if (d < bd) { bd = d; best = { P, s: sn }; } }
       }
       if (best) { h.piece = best.P; h.x = best.s.x; h.y = best.s.y; } else h.offLawn = true;
+      if (!h.inObstacle && !h.offLawn) { const c = AL.clearOf(h.x, h.y, obstacles, h.piece, 1); if (c) { h.x = c.x; h.y = c.y; } else h.inObstacle = true; }
     }
     const notes = [], zones = {};
+    // watershed: label the whole yard at once, then outline each head's region;
+    // rays: work each zone out by looking along directions from its head
+    const method = this._settings().layoutMethod === "rays" ? "rays" : "watershed";
+    const ws = method === "watershed" ? ALR.layout(all.filter((j) => !j.inObstacle && !j.offLawn), obstacles).polys : null;
     for (const h of all) {
       if (h.zone == null) continue;                       // unassigned: still blocks neighbours, gets no zone
       if (h.inObstacle) { zones[h.zone] = []; notes.push(`zone ${h.zone} is inside an obstacle`); continue; }
       if (h.offLawn) { zones[h.zone] = []; notes.push(`zone ${h.zone}'s head is more than 3 ft outside every yard area`); continue; }
-      const poly = AL.zoneFor(h, all.filter((j) => !j.inObstacle), h.piece || null, obstacles);
+      const poly = ws ? (ws[h.id] || []) : AL.zoneFor(h, all.filter((j) => !j.inObstacle), h.piece || null, obstacles);
       zones[h.zone] = poly.map((p) => this._toLatLng(p.x, p.y));
     }
     const un = all.filter((h) => h.zone == null).length;
@@ -3695,6 +4129,9 @@ class WatershedPanel extends HTMLElement {
         <button id="covchk" ${Object.values(this._map.zones).some((z) => z && z.length >= 3) ? "" : "disabled"} title="measure gaps, overlap and spray off the yard for the zones as drawn">Check coverage</button>
         <button id="loadall" ${assigned.some((h) => this._ctrlShape(h)) ? "" : "disabled"} title="place every numbered head's stored controller outline on the map, as oriented now">Load controller shapes</button>
         <button id="auto" ${assigned.length ? "" : "disabled"} title="draw each zone as the area its head reaches before a neighbour's, the yard edge or an obstacle">Auto-layout</button>
+        <select id="almethod" title="How Auto-layout divides the yard. Watershed labels every 3 in square of lawn with the head that reaches it most easily, then outlines each head's squares. Rays looks out along directions from each head.">
+          <option value="watershed" ${this._settings().layoutMethod !== "rays" ? "selected" : ""}>Method: watershed</option>
+          <option value="rays" ${this._settings().layoutMethod === "rays" ? "selected" : ""}>Method: rays</option></select>
         <select id="profsel" title="load a saved set of zone shapes"><option value="">Profile: ${this._esc(this._activeName())}</option>${(this._map.profiles || []).map((p) => `<option value="${p.id}">Load: ${this._esc(p.name)}</option>`).join("")}</select>`;
     }
     tb.innerHTML = `<div class="tools"><span class="lbl">Editing:</span><span class="seg">${seg("areas", "Yard areas")}${seg("obstacles", "Obstacles")}${seg("heads", "Heads")}${seg("zones", "Zones")}</span>
@@ -3721,6 +4158,7 @@ class WatershedPanel extends HTMLElement {
     });
     on("zonesel", (el) => { const n = parseInt(el.value, 10); if (isNaN(n)) return; this._selectHead(this._map.heads.find((h) => h.zone === n)); this._renderMapToolbar(); this._redraw(); });
     on("auto", () => this._autoLayout());
+    on("almethod", (el) => { if (!this._map.settings) this._map.settings = Object.assign({}, DEFAULT_SETTINGS); this._map.settings.layoutMethod = el.value === "rays" ? "rays" : "watershed"; this._dirty = true; });
     on("autofit", () => this._autoFit());
     on("covchk", () => this._checkCoverage());
     on("autofit1", () => { const h = this._selHeadObj(); if (h) this._autoFit(h.zone); });

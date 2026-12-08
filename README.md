@@ -118,9 +118,13 @@ and a Stop all button, plus a Held chip when a condition is holding watering.
   next); each head is clipped to the area it stands in. Drag any boundary, obstacle
   or zone point to adjust it; double-click a point to delete it. Edit each zone's
   polygon (draggable vertices, 50-point limit, a ring showing that head's real throw — Irrigreen heads throw 5–30 ft), and
-  **auto-generate coverage zones** (nearest-head territories clipped to each head's
-  real throw and its yard area — heads on or just outside the yard line count as on it — point-reduced with straight-edge reinforcement; only numbered heads
-  get zones), and **orient each
+  **auto-generate coverage zones** (each head gets the ground it reaches most easily
+  for its own throw, without crossing an obstacle or its yard edge; heads on or just
+  outside the yard line count as on it; only numbered heads get zones). Two methods:
+  *watershed* (default) labels every 3 in square of lawn with its head and outlines
+  each head's squares, guaranteeing the outline holds all of them within the
+  50-point limit; *rays* looks out along directions from each head. Both are checked
+  by a randomized test battery (`tests/js/layout_battery.js`), and **orient each
   head** (drag a handle to the real direction its stream points at startup) so the
   map frame can later be registered to the controller's angle-zero. Mark **no-spray
   obstacles** (house, beds, patio) that auto-layout clips zones around, and toggle

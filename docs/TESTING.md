@@ -117,6 +117,19 @@ the controller wasn't changed.
 - [ ] Map editor → Line up photo…: drag the photo and use the arrows until it matches
       located heads; Done, reload the page: the offset is kept for that source only.
 
+### Auto-layout
+- [ ] Map editor → Zones: Method shows *watershed*. Auto-layout: every zone fills its
+      share of the lawn up to its head's reach, neighbours meet with a thin overlap and
+      no dry slivers, and Check coverage shows dry lawn only where no head reaches.
+- [ ] Raise one head's Reach (Heads → Reach) and Auto-layout again: that zone grows,
+      its neighbours shrink, nothing else changes.
+- [ ] Switch Method to *rays*, Auto-layout, compare; switch back. The choice is kept
+      after a reload.
+- [ ] Optional, on a computer with Node: `node tests/js/layout_battery.js
+      custom_components/watershed/frontend/watershed-panel.js 100` and
+      `node tests/js/fixed_yards.js custom_components/watershed/frontend/watershed-panel.js`
+      both pass.
+
 ### Locating heads
 - [ ] Map editor → Heads → Reference points: click two or three fixed points (house
       corners). Select a head → Locate… → Tape measure: enter distances; the sketch
