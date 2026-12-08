@@ -7,6 +7,9 @@ round trip. Command/write operations are added in the control phase.
 
 from __future__ import annotations
 
+import json
+import time
+
 from dataclasses import asdict
 
 import voluptuous as vol
@@ -19,7 +22,7 @@ from homeassistant.util import dt as dt_util
 from .backup import async_load_master, summarize
 from .const import (
     DOMAIN, WS_BACKUP_DOWNLOAD, WS_BACKUP_SUMMARY, WS_CHECK_MANUAL, WS_CONTROL_STATUS,
-    WS_GET_DATA, WS_GET_MAP, WS_GET_RESTRICTIONS, WS_GET_SCHEDULE, WS_RESTRICTIONS_PREVIEW,
+    WS_GET_DATA, WS_REFRESH, WS_GET_MAP, WS_GET_RESTRICTIONS, WS_GET_SCHEDULE, WS_RESTRICTIONS_PREVIEW,
     WS_RUN_ZONE, WS_SAVE_MAP, WS_SAVE_RESTRICTIONS, WS_SAVE_SCHEDULE, WS_SCHEDULE_PREVIEW,
     WS_SCHEDULE_WEEK, WS_SET_TIER, WS_SET_ZONE_PREF, WS_STOP,
     WS_CHECK_RULE, WS_EXPORT_CONDITIONS, WS_FIND_ENTITIES, WS_GET_CONDITIONS, WS_IMPORT_CONDITIONS,
@@ -82,6 +85,7 @@ def _snapshot(coordinator) -> dict:
     return {
         "controller_id": coordinator.controller_id,
         "host": coordinator.host,
+        "updated": coordinator.last_ok.isoformat() if getattr(coordinator, "last_ok", None) else None,
         "system_info": asdict(data.system_info),
         "dashboard": asdict(data.dashboard),
         "zones": [asdict(z) for z in data.zones],
@@ -120,6 +124,31 @@ async def _ws_get_data(hass: HomeAssistant, connection, msg) -> None:
     connection.send_result(msg["id"], _snapshot(coordinator))
 
 
+# A manual refresh re-reads everything (about 20 requests), so taps closer together
+# than this share one read.
+REFRESH_MIN_GAP = 10.0
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_REFRESH})
+@websocket_api.async_response
+async def _ws_refresh(hass: HomeAssistant, connection, msg) -> None:
+    """Re-read everything from the controller now (the panel's Refresh button)."""
+    coordinator = _first_coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    now = time.monotonic()
+    if now - getattr(coordinator, "manual_refresh_at", 0.0) >= REFRESH_MIN_GAP:
+        coordinator.manual_refresh_at = now
+        coordinator.api.invalidate_slow()
+        coordinator.api.invalidate_zone_prefs()
+        await coordinator.async_refresh()
+    if not coordinator.last_update_success or coordinator.data is None:
+        connection.send_error(msg["id"], "unreachable", "Couldn't reach the controller. Check that it's powered on and connected.")
+        return
+    connection.send_result(msg["id"], _snapshot(coordinator))
+
+
 @websocket_api.websocket_command({vol.Required("type"): WS_GET_MAP})
 @websocket_api.async_response
 async def _ws_get_map(hass: HomeAssistant, connection, msg) -> None:
@@ -128,15 +157,47 @@ async def _ws_get_map(hass: HomeAssistant, connection, msg) -> None:
         connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
         return
     layout = await async_load_map(hass, coordinator.controller_id)
+    if not connection.user.is_admin:
+        layout = map_for_viewer(layout)
     connection.send_result(msg["id"], layout)
 
 
+# A saved map is a few hundred KB even for a big yard with many profiles.
+MAX_MAP_BYTES = 4_000_000
+
+
+def map_for_viewer(layout: dict) -> dict:
+    """The map as a non-admin sees it: imagery sources that need a key are left out.
+
+    The key would otherwise be readable by every Home Assistant user. Those viewers
+    get the built-in maps instead.
+    """
+    out = dict(layout)
+    sat = out.get("satellite")
+    if isinstance(sat, dict):
+        sat = dict(sat)
+        srcs = sat.get("sources") if isinstance(sat.get("sources"), list) else []
+        kept = [x for x in srcs if not (isinstance(x, dict) and x.get("key"))]
+        sat["sources"] = kept
+        if sat.get("key"):                           # the older single custom source, with a key
+            sat.pop("key", None)
+            sat.pop("url", None)
+        if sat.get("layer") not in {x.get("id") for x in kept if isinstance(x, dict)} | {"osm", "esri", "usgs"}:
+            sat["layer"] = "osm"
+        out["satellite"] = sat
+    return out
+
+
+@websocket_api.require_admin
 @websocket_api.websocket_command({vol.Required("type"): WS_SAVE_MAP, vol.Required("map"): dict})
 @websocket_api.async_response
 async def _ws_save_map(hass: HomeAssistant, connection, msg) -> None:
     coordinator = _first_coordinator(hass)
     if coordinator is None:
         connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
+        return
+    if len(json.dumps(msg["map"], separators=(",", ":"))) > MAX_MAP_BYTES:
+        connection.send_error(msg["id"], "too_large", "The map is too large to save (over 4 MB).")
         return
     await async_save_map(hass, coordinator.controller_id, msg["map"])
     connection.send_result(msg["id"], {"saved": True})
@@ -220,6 +281,7 @@ async def _ws_run_zone(hass: HomeAssistant, connection, msg) -> None:
         except WatershedControlError as err:
             connection.send_error(msg["id"], "control_error", str(err))
             return
+        coordinator.poke()
         connection.send_result(msg["id"], {
             "zone": msg["zone"], "sent": result.sent, "accepted": result.accepted,
             "status": result.status, "detail": result.detail,
@@ -242,6 +304,7 @@ async def _ws_run_zone(hass: HomeAssistant, connection, msg) -> None:
     hass.async_create_background_task(
         runner.async_run_manual(msg["zone"], seconds, msg["passes"], _now(), claimed=True),
         f"watershed_manual_run_zone_{msg['zone']}")
+    coordinator.poke()
     connection.send_result(msg["id"], {"zone": msg["zone"], "started": True, "seconds": seconds,
                                        "dry_run": control.dry_run, "overrode": not chk["allowed"]})
 
@@ -267,6 +330,7 @@ async def _ws_stop(hass: HomeAssistant, connection, msg) -> None:
     except WatershedControlError as err:
         connection.send_error(msg["id"], "control_error", str(err))
         return
+    coordinator.poke()
     connection.send_result(msg["id"], {
         "sent": result.sent, "accepted": result.accepted,
         "status": result.status, "detail": result.detail,
@@ -725,6 +789,7 @@ async def _ws_find_entities(hass: HomeAssistant, connection, msg) -> None:
 
 def async_register_ws(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _ws_get_data)
+    websocket_api.async_register_command(hass, _ws_refresh)
     websocket_api.async_register_command(hass, _ws_get_map)
     websocket_api.async_register_command(hass, _ws_save_map)
     websocket_api.async_register_command(hass, _ws_backup_summary)

@@ -15,6 +15,8 @@ from datetime import timedelta
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_call_later
+from homeassistant.util import dt as dt_util
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import WatershedApi, WatershedApiError, WatershedData
@@ -23,8 +25,17 @@ from .discovery import async_discover_host
 
 _LOGGER = logging.getLogger(__name__)
 
-# Don't rescan the subnet more often than this, even if every poll fails.
+# Don't rescan the subnet more often than this, even if every poll fails; the gap
+# doubles with each failed scan up to RESCAN_MAX_INTERVAL (a controller switched off
+# for winter shouldn't cost a subnet scan a minute).
 RESCAN_MIN_INTERVAL = 60.0
+RESCAN_MAX_INTERVAL = 30 * 60.0
+
+# How often to read the live state: quicker while a zone waters, slower while the
+# controller can't be reached (doubling up to OFFLINE_MAX).
+RUNNING_INTERVAL = timedelta(seconds=15)
+IDLE_INTERVAL = timedelta(seconds=DEFAULT_SCAN_INTERVAL)
+OFFLINE_MAX = timedelta(minutes=5)
 
 
 class WatershedCoordinator(DataUpdateCoordinator[WatershedData]):
@@ -36,6 +47,10 @@ class WatershedCoordinator(DataUpdateCoordinator[WatershedData]):
         self._session = async_get_clientsession(hass)
         self.api = WatershedApi(self.host, self._session)
         self._last_scan = 0.0
+        self._rescan_gap = RESCAN_MIN_INTERVAL
+        self._failures = 0
+        self.last_ok = None            # when the controller last answered (shown on the Yard page)
+        self.manual_refresh_at = 0.0
         # Snapshot options so the update-listener can tell an options change (which
         # should reload) from a host-only persist here (which should not).
         self._last_options = dict(entry.options)
@@ -43,10 +58,23 @@ class WatershedCoordinator(DataUpdateCoordinator[WatershedData]):
             hass,
             _LOGGER,
             name=DOMAIN,  # no IP in log lines
-            update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
+            update_interval=IDLE_INTERVAL,
         )
 
     async def _async_update_data(self) -> WatershedData:
+        try:
+            data = await self._async_fetch()
+        except UpdateFailed:
+            self._failures += 1
+            self.update_interval = min(IDLE_INTERVAL * (2 ** min(self._failures, 6)), OFFLINE_MAX)
+            raise
+        self._failures = 0
+        self._rescan_gap = RESCAN_MIN_INTERVAL
+        self.last_ok = dt_util.utcnow()
+        self.update_interval = RUNNING_INTERVAL if data.dashboard.is_running else IDLE_INTERVAL
+        return data
+
+    async def _async_fetch(self) -> WatershedData:
         try:
             return await self.api.async_get_data()
         except WatershedApiError as err:
@@ -64,8 +92,10 @@ class WatershedCoordinator(DataUpdateCoordinator[WatershedData]):
 
     async def _async_rediscover(self) -> str | None:
         now = time.monotonic()
-        if now - self._last_scan < RESCAN_MIN_INTERVAL:
+        if now - self._last_scan < self._rescan_gap:
             return None
+        if self._last_scan:
+            self._rescan_gap = min(self._rescan_gap * 2, RESCAN_MAX_INTERVAL)
         self._last_scan = now
         controller_id = self.entry.unique_id
         if not controller_id:
@@ -80,6 +110,14 @@ class WatershedCoordinator(DataUpdateCoordinator[WatershedData]):
             # (see __init__.py) will see no option change and won't reload.
             self.hass.config_entries.async_update_entry(
                 self.entry, data={**self.entry.data, CONF_HOST: new_host})
+
+    def poke(self, delay: float = 3.0) -> None:
+        """Read the live state again shortly, e.g. after Watershed starts or stops a zone,
+        so the panel and entities don't wait for the next idle poll."""
+        async_call_later(self.hass, delay, self._poked)
+
+    async def _poked(self, _now) -> None:
+        await self.async_request_refresh()
 
     @property
     def controller_id(self) -> str:

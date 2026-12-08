@@ -74,8 +74,9 @@ behaviour that depends on them is trusted. Each entry says how to check it.
   counter-clockwise.
 
 ## Run progress (spring)
-- Progress is estimated from Watershed's own record of past runs (polled every 30 s,
-  so times are to about ±30 s), or roughly from the controller's last full run.
+- Progress is estimated from Watershed's own record of past runs (polled every 15 s
+  while watering, so end times are to about ±15 s; a run started outside Watershed is
+  noticed up to 60 s late), or roughly from the controller's last full run.
   Watch a real run: check `/device_status` workers (`cmdData`, `desc`) and the zones
   dashboard for a revolution or time-remaining field; if one exists, use it instead.
 - Check which form `running_zones` / `running_schedules` take while running (the

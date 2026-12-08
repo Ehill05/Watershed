@@ -14,7 +14,7 @@
 // Irrigreen: each head's zone shape is programmable (50 points, distances from ~5 ft
 // out); how far a head can throw is set by system pressure - about 25 ft at 40 PSI,
 // 30 at 60, 35 at 80 - and is the same for every head. MAX_THROW_FT is only a fallback.
-const WS_VERSION = "0.29.0";
+const WS_VERSION = "0.29.1";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -874,7 +874,7 @@ class WatershedPanel extends HTMLElement {
   set hass(h) {
     this._hass = h; this._applyTheme();
     if (!this._built) { this._built = true; this._keyFn = (e) => this._onKey(e); window.addEventListener("keydown", this._keyFn);
-      if (!this._visFn) { this._visFn = () => { if (document.visibilityState === "hidden") this._flushSave(); }; document.addEventListener("visibilitychange", this._visFn); } this._build(); this._refresh(); this._loadMap(); this._timer = setInterval(() => this._refresh(), 10000); }
+      if (!this._visFn) { this._visFn = () => { if (document.visibilityState === "hidden") this._flushSave(); else this._refresh(); }; document.addEventListener("visibilitychange", this._visFn); } this._build(); this._refresh(); this._loadMap(); this._timer = setInterval(() => this._refresh(), 10000); }
   }
   /* Light or dark: the Appearance setting, or Home Assistant's own mode. */
   _applyTheme() {
@@ -884,8 +884,18 @@ class WatershedPanel extends HTMLElement {
   }
   disconnectedCallback() { this._flushSave(); if (this._keyFn) { window.removeEventListener("keydown", this._keyFn); this._keyFn = null; this._built = false; } this._tickLive(false); if (this._timer) clearInterval(this._timer); if (this._lmap) { this._lmap.remove(); this._lmap = null; } }
 
+  /* The Refresh button: re-read everything from the controller now. */
+  async _refreshNow() {
+    if (this._refreshing || !this._hass) return;
+    this._refreshing = true; this._renderStatus();
+    try { this._data = await this._hass.connection.sendMessagePromise({ type: "watershed/refresh" }); this._error = null; }
+    catch (e) { this._error = (e && e.message) || "Couldn't reach the controller."; }
+    this._refreshing = false;
+    this._updateHeader(); this._renderStatus();
+  }
   async _refresh() {
     if (!this._hass) return;
+    if (document.visibilityState === "hidden" && this._data) return;   // a background tab or a dark wall tablet: catch up when shown
     try { this._data = await this._hass.connection.sendMessagePromise({ type: "watershed/get_data" }); this._error = null; }
     catch (e) { this._error = (e && e.message) || "Couldn't reach the controller."; }
     this._updateHeader();
@@ -939,8 +949,11 @@ class WatershedPanel extends HTMLElement {
     if (drawing) { clearTimeout(this._autoT); this._autoT = setTimeout(() => this._autoSave(), 3000); return; }
     this._saveMap();
   }
+  /* Watering and layout changes need an admin (the server checks too); others can look. */
+  _isAdmin() { return !(this._hass && this._hass.user && this._hass.user.is_admin === false); }
   async _saveMap() {
     if (!this._map || !this._hass) return;
+    if (!this._isAdmin()) { this._dirty = false; return; }   // a viewer's layer toggles stay in this browser only
     if (this._mapLoadFailed) {           // we never read your saved layout: don't overwrite it
       this._saveMsg = "Not saved: layout didn't load"; this._saveErr = this._mapLoadErr; this._afterSave();
       this._loadMap(); return;
@@ -1180,7 +1193,10 @@ class WatershedPanel extends HTMLElement {
         .leaflet-container .leaflet-imagery-pane img.leaflet-tile,.leaflet-container .leaflet-imagery2-pane img.leaflet-tile{mix-blend-mode:normal;}
         .tilenote{position:absolute;left:50%;top:12px;transform:translateX(-50%);z-index:1000;max-width:min(520px,80%);background:var(--c27);color:var(--c75);border:1px solid var(--c28);border-radius:10px;padding:8px 6px 8px 12px;font-size:13px;line-height:1.4;display:flex;gap:6px;align-items:flex-start;}
         .tilenote button{flex:none;background:none;border:0;color:var(--c75);font-size:20px;line-height:1;min-width:32px;min-height:32px;cursor:pointer;border-radius:8px;} .tilenote button:hover{background:var(--c76);}
+        [hidden]{display:none !important;}
         .layers .ltog{display:none;}
+        .ys-head .refr{margin-left:auto;font-size:12.5px;padding:5px 10px;}
+        .viewonly{margin:-8px 0 16px;padding:9px 14px;border:1px solid var(--line);border-radius:10px;background:var(--card2);color:var(--sub);font-size:13px;} .viewonly[hidden]{display:none;}
         .ws-cross{display:none;position:absolute;left:50%;top:50%;width:28px;height:28px;margin:-14px 0 0 -14px;z-index:650;pointer-events:none;
           background:linear-gradient(#fff,#fff) center/2px 100% no-repeat,linear-gradient(#fff,#fff) center/100% 2px no-repeat;filter:drop-shadow(0 0 2px #000);}
         .leaflet-container:focus-visible .ws-cross{display:block;}
@@ -1282,6 +1298,7 @@ class WatershedPanel extends HTMLElement {
           <span class="xchip state c-off" id="state">…</span>
           <button class="xbtn stop sm" id="stopall" disabled>■ Stop all</button></header>
         <div class="navwrap"><button class="navarr l" id="navl" tabindex="-1" aria-label="Scroll to earlier pages">\u2039</button><nav id="nav" aria-label="Watershed pages"></nav><button class="navarr r" id="navr" tabindex="-1" aria-label="Scroll to more pages">\u203a</button></div>
+        <div class="viewonly" id="viewonly" hidden>View only: you're signed in without administrator rights, so you can see everything here but changes need an administrator.</div>
         <div id="body"></div>
       </div>`;
     this._renderNav();
@@ -1306,7 +1323,10 @@ class WatershedPanel extends HTMLElement {
   _renderNav() {
     const nav = this.shadowRoot.getElementById("nav"); if (!nav) return;
     // Profiles live under Map editor, the controller's own schedules under Settings.
-    const tabs = [["yard", "Yard"], ["zones", "Zones"], ["plan", "Plan"], ["restrictions", "Restrictions"], ["conditions", "Conditions"], ["editor", "Map editor"], ["settings", "Settings"]];
+    const tabs = [["yard", "Yard"], ["zones", "Zones"], ["plan", "Plan"], ["restrictions", "Restrictions"], ["conditions", "Conditions"], ["editor", "Map editor"], ["settings", "Settings"]]
+      .filter(([k]) => k !== "editor" || this._isAdmin());
+    if (this._tab === "editor" && !this._isAdmin()) this._tab = "yard";
+    const vo = this.shadowRoot.getElementById("viewonly"); if (vo) vo.hidden = this._isAdmin();
     if (this._tab === "schedule" || this._tab === "profiles") this._tab = this._tab === "profiles" ? "editor" : "settings";
     const keep = nav.scrollLeft;
     nav.innerHTML = tabs.map(([k, l]) => `<button data-t="${k}" class="${this._tab === k ? "on" : ""}" ${this._tab === k ? 'aria-current="page"' : ""}>${l}</button>`).join("");
@@ -1748,6 +1768,7 @@ class WatershedPanel extends HTMLElement {
     setTimeout(() => this._refresh(), 800);
   }
   _wsErr(e) {
+    if (e && e.code === "unauthorized") return "Only a Home Assistant administrator can change this.";
     if (e && e.code === "control_disabled") return e.message || "Watering control is off — enable it in the integration's options.";
     return (e && e.message) ? e.message : "Command failed.";
   }
@@ -2064,7 +2085,7 @@ class WatershedPanel extends HTMLElement {
   _zoneList() { return ((this._data && this._data.zones) || []).map((z) => ({ n: z.zone, name: this._zoneMeta(z.zone).name })); }
   _zonesText(zs) {
     if (zs === "all") return "all zones";
-    return zs.map((n) => `${n} · ${this._zoneMeta(n).name}`).join(", ");
+    return zs.map((n) => `${n} · ${this._esc(this._zoneMeta(n).name)}`).join(", ");   // goes into HTML (rule sentences)
   }
   _metricLabel(m) { return { rain_forecast: "forecast rain", rain_chance: "rain chance", rain_fell: "rain that fell", temperature: "the temperature", forecast_high: "today's high", wind: "wind", condition: "the forecast" }[m] || m; }
   _metricUnit(m) { return { rain_forecast: "in", rain_fell: "in", rain_chance: "%", temperature: "°F", forecast_high: "°F", wind: "mph" }[m] || ""; }
@@ -3022,7 +3043,7 @@ class WatershedPanel extends HTMLElement {
       ? `<div class="kv"><span>Controller ID</span><span>${this._esc(d.controller_id)}</span></div><div class="kv"><span>Firmware</span><span>${this._esc((d.system_info.controller || {}).version || "?")}</span></div><div class="kv"><span>Address</span><span>${this._esc(d.host)}</span></div><button class="b" id="hideids" style="margin-top:8px">Hide</button>`
       : `<div class="sub">Hidden so it stays out of screenshots.</div><button class="b" id="showids" style="margin-top:8px">Show controller details</button>`) : `<div class="muted">Not connected.</div>`;
     return `<div class="ph"><div><h2>Settings</h2><div class="sub">Saved with your map. Watering control (off / dry run / live) is set in the integration's options.</div></div>
-        <button class="xbtn go" id="setsave">${this._saveMsg || "Save settings"}</button></div>
+        <button class="xbtn go" id="setsave" ${this._isAdmin() ? "" : "hidden"}>${this._saveMsg || "Save settings"}</button></div>
       <div class="grid2" style="align-items:start"><div style="display:flex;flex-direction:column;gap:14px">
       ${this._sourcesCard()}
       <div class="card"><h3>Appearance</h3>
@@ -3144,7 +3165,7 @@ class WatershedPanel extends HTMLElement {
     });
     // the fields Save settings reads: show a bar that stays in view until they're saved
     const SETF = /^(s_src|s_hide|s_tm|s_psi|s_ft|s_dir|s_theme)$/;
-    const mark = (e) => { const t = e.target; if (!t || !(SETF.test(t.name || "") || SETF.test(t.id || ""))) return;
+    const mark = (e) => { const t = e.target; if (!t || !this._isAdmin() || !(SETF.test(t.name || "") || SETF.test(t.id || ""))) return;
       this._setDirty = true; const bar = r.getElementById("setbar"); if (bar) bar.hidden = false; };
     if (!this._setWired) { const pg = r.getElementById("body"); pg.addEventListener("input", mark); pg.addEventListener("change", mark); this._setWired = true; }
     const bs = r.getElementById("setbarsave"); if (bs) bs.addEventListener("click", () => r.getElementById("setsave").click());
@@ -3266,7 +3287,7 @@ class WatershedPanel extends HTMLElement {
           <ol><li><b>Yard areas:</b> tap around the edge of the lawn.</li><li><b>Obstacles:</b> outline the house, beds and patios.</li>
           <li><b>Heads:</b> tap where each sprinkler head is and pick its zone.</li><li><b>Zones:</b> Auto-layout splits the lawn between the heads.</li></ol>
           <div class="sub">Watering works without a map; the map adds coverage checks and live zone shading.</div>
-          <button class="xbtn go" id="startmap">Open the map editor</button></div>` : ""}
+          ${this._isAdmin() ? `<button class="xbtn go" id="startmap">Open the map editor</button>` : `<div class="sub">An administrator can draw it under Map editor.</div>`}</div>` : ""}
         <div class="layers" id="layers"></div>
         <div class="yard"><div><div id="lmap"></div><div class="demobar" id="demobar"></div><div class="zinfo" id="zinfo"></div></div>
         <div class="card ystat" id="status"></div></div>`;
@@ -3283,7 +3304,9 @@ class WatershedPanel extends HTMLElement {
   _renderStatus() {
     const el = this.shadowRoot.getElementById("status"); if (!el) return;
     const d = this._data;
-    if (this._error) { el.innerHTML = `<h3>Status</h3><div class="err">${this._esc(this._error)}</div>`; return; }
+    const rbtn = `<button class="b refr" id="refreshnow" ${this._refreshing ? "disabled" : ""} aria-label="Refresh from the controller">${this._refreshing ? "Refreshing\u2026" : "\u21bb Refresh"}</button>`;
+    const wireR = () => { const b = el.querySelector("#refreshnow"); if (b) b.addEventListener("click", () => this._refreshNow()); };
+    if (this._error) { el.innerHTML = `<div class="ys-head"><h3>Status</h3>${rbtn}</div><div class="err">${this._esc(this._error)}</div>`; wireR(); return; }
     if (!d) { el.innerHTML = `<h3>Status</h3><div class="muted">Connecting\u2026</div>`; return; }
     const st = this._settings();
     const ar = d.active_run;   // a run Watershed started counts even before the controller reports it
@@ -3301,17 +3324,19 @@ class WatershedPanel extends HTMLElement {
       return `<div class="zline ${z.zone === act ? "cur" : ""}" data-zone="${z.zone}"><span class="dot ${m.running || z.zone === act ? "on" : ""}"></span><span>${z.zone}. ${this._esc(m.name)}</span><span class="muted">${demo && z.zone === act ? "demo" : this._esc(z.status)}</span></div>`; }).join("");
     const rain = this._rainState();
     el.innerHTML = `<div class="ys-head"><span class="dot ${act != null ? "on" : ""}"></span><h3>${demo ? "Demo run" : running.length ? "Watering" : "Idle"}</h3>
-        ${running.length > 1 && !demo ? `<span class="muted">${running.length} zones</span>` : ""}</div>
+        ${running.length > 1 && !demo ? `<span class="muted">${running.length} zones</span>` : ""}${rbtn}</div>
       ${act != null ? `<div class="actz" id="actblock"></div>` : ""}
       ${row("Last run", this._lastRunText(d))}
       ${row("Rain/freeze sensor", rain ? `<b>${rain.some((x) => x) ? "tripped" : "clear"}</b>` : "")}
       ${row("Errors", d.dashboard.error_count ? `<b style="color:var(--err)">${d.dashboard.error_count}</b>` : "none")}
       ${row("Weather adjust", (d.system_info.controller || {}).weather_adjust + "\u00d7")}
+      ${row("Updated", d.updated ? new Date(d.updated).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" }) : "")}
       ${warn}
       <div class="sub" style="margin:12px 0 4px">Zones</div><div class="zlist">${zones}</div>
-      <button class="b" id="toeditor" style="margin-top:12px">Open map editor \u2192</button>`;
+      ${this._isAdmin() ? `<button class="b" id="toeditor" style="margin-top:12px">Open map editor \u2192</button>` : ""}`;
+    wireR();
     el.querySelectorAll("[data-zone]").forEach((z) => z.addEventListener("click", () => { this._zonePage = parseInt(z.dataset.zone, 10); this._goTab("zones"); }));
-    el.querySelector("#toeditor").addEventListener("click", () => this._goTab("editor"));
+    const te = el.querySelector("#toeditor"); if (te) te.addEventListener("click", () => this._goTab("editor"));
     this._act = null;
     if (act != null) this._renderActive(act, !!demo);
     this._tickLive(!demo && running.length > 0);

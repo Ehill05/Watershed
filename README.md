@@ -159,7 +159,7 @@ binary sensor if one is wired to the controller.
   count, weather-adjust, per-zone water-adjust.
 - Binary sensors: system running, per-zone running.
 
-All update every 30 s by local polling. The panel reads a one-shot snapshot over a
+All update by local polling: every 60 s when idle, every 15 s while a zone waters, and less often while the controller can't be reached. Firmware info, schedules and settings are re-read every 5 minutes. The panel reads a one-shot snapshot over a
 WebSocket command (`watershed/get_data`).
 
 ## Architecture

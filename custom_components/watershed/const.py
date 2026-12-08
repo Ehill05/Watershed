@@ -13,8 +13,8 @@ CONF_CONTROL_DRY_RUN = "control_dry_run"
 DEFAULT_ENABLE_CONTROL = False
 DEFAULT_CONTROL_DRY_RUN = True
 
-# Local polling is cheap; 30 s keeps live state fresh without hammering the controller.
-DEFAULT_SCAN_INTERVAL = 30
+# Live state is read every 60 s when idle and every 15 s while a zone waters.
+DEFAULT_SCAN_INTERVAL = 60  # idle; 15 s while a zone waters (coordinator.py)
 
 MANUFACTURER = "Irrigreen"
 
@@ -25,6 +25,7 @@ PANEL_ICON = "mdi:sprinkler-variant"
 
 # WebSocket API
 WS_GET_DATA = "watershed/get_data"
+WS_REFRESH = "watershed/refresh"
 WS_GET_MAP = "watershed/get_map"
 WS_BACKUP_SUMMARY = "watershed/backup_summary"
 WS_BACKUP_DOWNLOAD = "watershed/backup_download"

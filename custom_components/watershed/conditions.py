@@ -227,7 +227,6 @@ def evaluate(rules: list[dict], readings: dict[str, dict], now: datetime | None 
             eff.scale_reasons.append(f"{reason} ({r['amount'] - 100:+.0f}%)")
             live["why"] = f"{r['amount'] - 100:+.0f}% this period"
         elif act == "add_passes":
-            key = "all" if zones == "all" else tuple(zones)
             for z in (["all"] if zones == "all" else zones):
                 eff.add_passes[z] = eff.add_passes.get(z, 0) + int(r["amount"])
             live["why"] = f"+{int(r['amount'])} pass{'es' if r['amount'] != 1 else ''}"

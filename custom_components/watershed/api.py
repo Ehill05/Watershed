@@ -24,6 +24,10 @@ TIMEOUT = aiohttp.ClientTimeout(total=8)
 # Zone settings change rarely; read them on start-up and then every 15 minutes,
 # one zone at a time, to keep traffic close to what the app itself generates.
 ZONE_PREF_INTERVAL = 15 * 60  # also covers zone shapes
+# Firmware info, the controller's own schedules and its system settings change rarely
+# (and Watershed re-reads them at once after changing one), so they aren't re-read on
+# every poll: the live-state reads are.
+SLOW_INTERVAL = 5 * 60
 
 
 class WatershedApiError(Exception):
@@ -54,6 +58,12 @@ class WatershedApi:
         self._zone_prefs: dict[int, ZonePref] = {}
         self._zone_shapes: dict[int, ZoneShape] = {}
         self._zone_prefs_at = 0.0
+        self._slow: dict[str, dict] = {}   # last good /system/info, /system/schedules, /system_pref
+        self._slow_at = 0.0
+
+    def invalidate_slow(self) -> None:
+        """Re-read firmware info, schedules and system settings on the next poll."""
+        self._slow_at = 0.0
 
     async def _get(self, path: str) -> dict:
         url = f"http://{self._host}{path}"
@@ -82,13 +92,16 @@ class WatershedApi:
         states don't serve every path locally) still sets up, with that piece
         defaulting empty, rather than blocking the whole integration.
         """
+        slow_due = not self._slow_at or time.monotonic() - self._slow_at > SLOW_INTERVAL
+        async def _skip() -> None:
+            return None
         info, dash, zones, scheds, dev, pref = await asyncio.gather(
-            self._get("/system/info"),
+            self._get("/system/info") if slow_due else _skip(),
             self._get("/system/dashboard"),
             self._get("/system/zones_dashboard"),
-            self._get("/system/schedules"),
+            self._get("/system/schedules") if slow_due else _skip(),
             self._get("/device_status"),
-            self._get("/system_pref"),
+            self._get("/system_pref") if slow_due else _skip(),
             return_exceptions=True,
         )
 
@@ -105,9 +118,16 @@ class WatershedApi:
                 return default
             return result
 
-        info = _opt(info, {}, "/system/info")
-        scheds = _opt(scheds, {}, "/system/schedules")
-        pref = _opt(pref, {}, "/system_pref")
+        if slow_due:
+            # a read that fails keeps its last good value (or empty, the first time)
+            for path, res in (("/system/info", info), ("/system/schedules", scheds), ("/system_pref", pref)):
+                got = _opt(res, None, path)
+                if got is not None:
+                    self._slow[path] = got
+            self._slow_at = time.monotonic()
+        info = self._slow.get("/system/info", {})
+        scheds = self._slow.get("/system/schedules", {})
+        pref = self._slow.get("/system_pref", {})
 
         # A reply in a shape the parser doesn't expect (e.g. new firmware) is reported
         # as a controller problem HA retries, not an unexpected crash with a traceback.

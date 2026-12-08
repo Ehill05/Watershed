@@ -74,6 +74,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: WatershedConfigEntry) ->
         save_ledger=lambda ledger: async_save_ledger(hass, cid, ledger),
     )
     coordinator.runner = runner
+    runner.on_change = coordinator.poke
     coordinator.restrictions = rmod.validate(await async_load_restrictions(hass, cid) or rmod.EMPTY_PROGRAM)
 
     # Conditions: HA entities (mower, weather, sensors) that hold, skip, stop or
@@ -92,6 +93,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: WatershedConfigEntry) ->
                 await coordinator.control.async_stop()
             except Exception as err:  # the runner's stop still ends the run
                 _LOGGER.warning("condition stop: %s", err)
+            coordinator.poke()
 
     conds.on_stop = _condition_stop
     conds.start()

@@ -48,6 +48,7 @@ class WateringRunner:
         self._stop = False
         # What is running right now (plan or manual), for the panel's progress view.
         self.current: dict | None = None
+        self.on_change: Callable[[], None] | None = None   # set by __init__: refresh live state soon
 
     @property
     def busy(self) -> bool:
@@ -99,6 +100,8 @@ class WateringRunner:
                       term=int(desc.get("term", zone)))
         self.current = {"zone": zone, "started": time.time(), "seconds": float(seconds),
                         "source": source, "passes": int(passes)}
+        if self.on_change:
+            self.on_change()                 # read the live state soon, not at the next idle poll
         try:
             reports = await self._executor.run_plan([run], self._strategy, should_stop=lambda: self._stop)
         finally:

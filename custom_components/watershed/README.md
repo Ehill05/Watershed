@@ -28,7 +28,7 @@ One device per controller, with:
   count, error count, weather-adjust, and a per-zone water-adjust (diagnostic).
 - **Binary sensors:** system running, and a per-zone "running".
 
-All update every 30 s by local polling.
+All update by local polling: every 60 s when idle, every 15 s while a zone waters.
 
 ## Architecture
 
