@@ -12,7 +12,7 @@
  */
 
 // Irrigreen spec: programmable throw 5-30 ft per head.
-const WS_VERSION = "0.26.1";
+const WS_VERSION = "0.26.2";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -246,7 +246,7 @@ const AL = {
      degree and exactly at every corner of the yard and obstacles, so corners are
      kept instead of being cut off. */
   zoneFor(h, heads, boundary, obstacles) {
-    const R = h.maxR || MAX_THROW_FT, angles = [];
+    const TAU = 2 * Math.PI, R = h.maxR || MAX_THROW_FT, angles = [];
     for (let deg = 0; deg < 360; deg += 1) angles.push(deg * Math.PI / 180);
     const corners = [];
     if (boundary) corners.push(...boundary);
@@ -254,7 +254,10 @@ const AL = {
     for (const c of corners) {
       const dx = c.x - h.x, dy = c.y - h.y;
       if (dx * dx + dy * dy > (R + 1) * (R + 1) || (dx === 0 && dy === 0)) continue;
-      const a = Math.atan2(dy, dx); angles.push(a - 0.002, a, a + 0.002);
+      // atan2 gives -pi..pi; the sweep runs 0..2pi, so bring corners into the same
+      // range or they'd be traced out of order (and the outline would cross itself)
+      const a = Math.atan2(dy, dx);
+      for (const v of [a - 0.002, a, a + 0.002]) angles.push(((v % TAU) + TAU) % TAU);
     }
     angles.sort((x, y) => x - y);
     const samples = [];
