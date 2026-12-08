@@ -118,12 +118,18 @@ and a Stop all button, plus a Held chip when a condition is holding watering.
   next); each head is clipped to the area it stands in. Drag any boundary, obstacle
   or zone point to adjust it; double-click a point to delete it. Edit each zone's
   polygon (draggable vertices, 50-point limit, a ring showing that head's real throw — Irrigreen heads throw 5–30 ft), and
-  **auto-generate coverage zones** (each head gets the ground it reaches most easily
-  for its own throw, without crossing an obstacle or its yard edge; heads on or just
-  outside the yard line count as on it; only numbered heads get zones). Two methods:
-  *watershed* (default) labels every 3 in square of lawn with its head and outlines
-  each head's squares, guaranteeing the outline holds all of them within the
-  50-point limit; *rays* looks out along directions from each head. With watershed,
+  **auto-generate coverage zones** (heads on or just outside the yard line count as
+  on it; only numbered heads get zones). Two methods: *watershed* (default) is a
+  flood: every head's front grows out at once in straight lines (water can't bend
+  round anything), each 3 in square of lawn goes to the first front to reach it, and
+  fronts stop at each other, walls, the lawn edge and their throw; each head's
+  squares are then outlined within the 50-point limit, the outline guaranteed to hold
+  all of them. Lawn no front reaches (behind a building, say) goes to the head that
+  can see it if that means spraying across at most 3 ft of a neighbour's zone (that
+  strip becomes its own); past that it is left dry and Check coverage shows it.
+  *Rays* looks out along directions from each head. All heads throw the same distance
+  (the maximum throw in Settings, as on Irrigreen, where system pressure sets it);
+  Heads → Reach overrides it for one head, e.g. one with a flow restrictor. With watershed,
   *Seam overlap* (minimal / 6 in / 1 ft / 1.5 ft; default 6 in) makes each zone spray
   that far past the line where it meets a neighbour, where its head can reach and see,
   to absorb the roughly foot-wide scatter of where heads land. Both are checked

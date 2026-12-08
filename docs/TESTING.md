@@ -121,6 +121,11 @@ the controller wasn't changed.
 - [ ] Map editor → Zones: Method shows *watershed*. Auto-layout: every zone fills its
       share of the lawn up to its head's reach, neighbours meet with a thin overlap and
       no dry slivers, and Check coverage shows dry lawn only where no head reaches.
+- [ ] With every head's Reach blank, the Throw circles layer shows the same circle on
+      every head (the maximum throw in Settings).
+- [ ] Where two zones meet beside a building corner, neither reaches over into the
+      other's ground (only the thin seam band overlaps).
+- [ ] Select a zone in Zones: its Auto-layout outline is shown (Fit shape is a click away).
 - [ ] Raise one head's Reach (Heads → Reach) and Auto-layout again: that zone grows,
       its neighbours shrink, nothing else changes.
 - [ ] Switch Method to *rays*, Auto-layout, compare; switch back. The choice is kept

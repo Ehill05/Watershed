@@ -98,7 +98,7 @@ function measure(Y, polys) {
   let need = 0, gap = 0, dbl = 0, spillN = 0, across = 0;
   const crossLen = (h, k, x, y, PP) => { const d = Math.hypot(x - h.x, y - h.y); let c = 0;
     for (let t = 0.2; t < d; t += 0.2) { const qx = h.x + (x - h.x) * t / d, qy = h.y + (y - h.y) * t / d;
-      if (PP.some((Q, q) => q !== k && Q.length >= 3 && inPoly(qx, qy, Q) && !(PP[k].length >= 3 && inPoly(qx, qy, PP[k])))) c += 0.2; }
+      if (PP.some((Q, q) => q !== k && Q.length >= 3 && inPoly(qx, qy, Q))) c += 0.2; }
     return c; };
   const P = Y.heads.map((h) => polys[h.id] || []);
   for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
@@ -141,11 +141,22 @@ function measure(Y, polys) {
   // can water the spot)
   let ovMiss = 0, ovNeed = 0; const ovDry = new Uint8Array(W * H);
   if (OVERLAP > 0 && polys.__method === "raster") {
-    const own = new Int16Array(W * H).fill(-1), can = Y.heads.map(() => new Uint8Array(W * H));
+    // ownership worked out here independently, by brute force: every (spot, head that can
+    // water it) pair in order of distance / reach; a head takes a free spot unless the
+    // straight line to it crosses more than 1 ft of spots other heads already took
+    const own = new Int16Array(W * H).fill(-1), can = Y.heads.map(() => new Uint8Array(W * H)), pairs = [];
     for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
-      const x = x0 + i * G + off, y = y0 + j * G + off; let bk = -1, bs = Infinity;
-      Y.heads.forEach((h, k) => { if (canWater(h, x, y, Y.yard, Y.obs)) { can[k][j * W + i] = 1; const sc = Math.hypot(x - h.x, y - h.y) / h.maxR; if (sc < bs) { bs = sc; bk = k; } } });
-      own[j * W + i] = bk;
+      const x = x0 + i * G + off, y = y0 + j * G + off;
+      Y.heads.forEach((h, k) => { if (canWater(h, x, y, Y.yard, Y.obs)) { can[k][j * W + i] = 1; pairs.push([Math.hypot(x - h.x, y - h.y) / h.maxR, j * W + i, k]); } });
+    }
+    pairs.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+    for (const [, idx, k] of pairs) {
+      if (own[idx] >= 0) continue;
+      const h = Y.heads[k], i = idx % W, j = (idx - i) / W, x = x0 + i * G + off, y = y0 + j * G + off, d = Math.hypot(x - h.x, y - h.y);
+      let f = 0;
+      for (let t = G / 2; t < d - G && f <= 1; t += G / 2) { const qi = Math.round((h.x + (x - h.x) * t / d - x0 - off) / G), qj = Math.round((h.y + (y - h.y) * t / d - y0 - off) / G);
+        if (qi >= 0 && qj >= 0 && qi < W && qj < H) { const o = own[qj * W + qi]; if (o >= 0 && o !== k) f += G / 2; } }
+      if (f <= 1) own[idx] = k;
     }
     // a spot counts as a head's own only if most of its neighbours are too: a thin spike
     // of ground (a sightline between obstacles) may go to a neighbour, which waters it anyway
