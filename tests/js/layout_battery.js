@@ -9,7 +9,7 @@ const { AL, ALR, MAX_POINTS } = lib;
 const TRIALS = +(process.argv[3] || 200);
 // seam overlap (ft) for the watershed method; also checked: every spot within that far of
 // a head's own ground, that the head can water, must be inside its zone
-const OVERLAP = +(process.env.OVERLAP || 0);
+const OVERLAP = +(process.env.OVERLAP || 0), VARY = !!+(process.env.VARY || 0);
 let seed = +(process.argv[4] || 1);
 const rnd = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
 const U = (a, b) => a + (b - a) * rnd();
@@ -52,14 +52,16 @@ function randomYard() {
     const corners = [[-w, -hh], [w, -hh], [w, hh], [-w, hh]].map(([a, b]) => ({ x: ox + (a * Math.cos(rot) - b * Math.sin(rot)) / 2, y: oy + (a * Math.sin(rot) + b * Math.cos(rot)) / 2 }));
     if (corners.every((c) => inPoly(c.x, c.y, yard)) && !obs.some((O) => O.some((c) => inPoly(c.x, c.y, corners)) || corners.some((c) => inPoly(c.x, c.y, O)))) obs.push(corners);
   }
-  const heads = [], nh = 3 + Math.floor(rnd() * 8);
+  const heads = [], nh = 3 + Math.floor(rnd() * 8), yardR = Math.round(U(18, 34) * 2) / 2;
   for (let t = 0; t < 400 && heads.length < nh; t++) {
     let x, y;
     if (rnd() < 0.4) { const i = Math.floor(rnd() * yard.length), a = yard[i], b = yard[(i + 1) % yard.length], s = rnd(); x = a.x + (b.x - a.x) * s + U(-0.8, 0.8); y = a.y + (b.y - a.y) * s + U(-0.8, 0.8); }
     else { x = U(cx - base, cx + base); y = U(cy - base, cy + base); if (!inPoly(x, y, yard)) continue; }
     if (obs.some((O) => inPoly(x, y, O))) continue;
     if (heads.some((h) => Math.hypot(h.x - x, h.y - y) < 8)) continue;
-    heads.push({ id: String(heads.length + 1), x, y, maxR: Math.round(U(12, 38) * 2) / 2 });
+    // Irrigreen heads all throw the same distance (system pressure), so one throw per yard;
+    // VARY=1 gives every head its own (as if each had a different Reach typed in)
+    heads.push({ id: String(heads.length + 1), x, y, maxR: VARY ? Math.round(U(12, 38) * 2) / 2 : yardR });
   }
   // as the panel does: heads just off the lawn are moved onto it
   // (and, as the panel does, a head that lands just inside an obstacle drawn to the edge
@@ -93,7 +95,11 @@ function measure(Y, polys) {
   // a spot in two zones should be near the edge of one of them (the seam band); far inside
   // both is a patch watered twice for no reason
   const edgeDist = (x, y, P) => { let m = Infinity; for (let q = 0; q < P.length; q++) m = Math.min(m, AL.segDist(x, y, P[q], P[(q + 1) % P.length])); return m; };
-  let need = 0, gap = 0, dbl = 0, spillN = 0;
+  let need = 0, gap = 0, dbl = 0, spillN = 0, across = 0;
+  const crossLen = (h, k, x, y, PP) => { const d = Math.hypot(x - h.x, y - h.y); let c = 0;
+    for (let t = 0.2; t < d; t += 0.2) { const qx = h.x + (x - h.x) * t / d, qy = h.y + (y - h.y) * t / d;
+      if (PP.some((Q, q) => q !== k && Q.length >= 3 && inPoly(qx, qy, Q) && !(PP[k].length >= 3 && inPoly(qx, qy, PP[k])))) c += 0.2; }
+    return c; };
   const P = Y.heads.map((h) => polys[h.id] || []);
   for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
     const x = x0 + i * G + off, y = y0 + j * G + off;
@@ -114,6 +120,10 @@ function measure(Y, polys) {
     // the outermost 2 in along the lawn edge and obstacles isn't counted either way:
     // hand-drawn lines aren't that accurate, and the same allowance applies to overspray
     if (nearEdge(x, y, Y, 0.15)) continue;
+    const nIn = inside.filter(Boolean).length;
+    // dry lawn that every head able to water it could only reach by spraying across more
+    // than 3 ft of other zones is left dry on purpose: counted separately, not as a gap
+    if (!nIn && !Y.heads.some((h, k) => canWater(h, x, y, Y.yard, Y.obs) && crossLen(h, k, x, y, P) <= 3.25)) { across++; continue; }
     need++;
     const n = inside.filter(Boolean).length;
     if (!n) { gap++; dry[j * W + i] = 1; } if (n > 1) dbl++;
@@ -177,13 +187,13 @@ function measure(Y, polys) {
     const mx = p.reduce((s, q) => s + q.x, 0) / p.length - h.x, my = p.reduce((s, q) => s + q.y, 0) / p.length - h.y, d = Math.hypot(mx, my) || 1;
     return inPoly(h.x + mx / d * 0.6, h.y + my / d * 0.6, p) || p.some((q) => Math.hypot(q.x - h.x, q.y - h.y) < 1e-6); });
   const lostHeads = Y.heads.filter((h) => { const p = polys[h.id]; const canAny = canWater(h, h.x + 1, h.y, Y.yard, Y.obs) || canWater(h, h.x - 1, h.y, Y.yard, Y.obs) || canWater(h, h.x, h.y + 1, Y.yard, Y.obs) || canWater(h, h.x, h.y - 1, Y.yard, Y.obs); return canAny && (!p || p.length < 3 || area(p) < 4); }).length;
-  return { thickBlob: biggest(thick), ovPct: 100 * ovMiss / Math.max(1, ovNeed), ovBlob: OVERLAP > 0 ? biggest(ovDry) : 0, need, gapPct: 100 * gap / Math.max(1, need), dryBlob: biggest(dry), dblPct: 100 * dbl / Math.max(1, need), spillBlob: biggest(spill), simple, cap, own, lostHeads };
+  return { acrossSqft: across * G * G, thickBlob: biggest(thick), ovPct: 100 * ovMiss / Math.max(1, ovNeed), ovBlob: OVERLAP > 0 ? biggest(ovDry) : 0, need, gapPct: 100 * gap / Math.max(1, need), dryBlob: biggest(dry), dblPct: 100 * dbl / Math.max(1, need), spillBlob: biggest(spill), simple, cap, own, lostHeads };
 }
 
 // ---------- run ----------
 const methods = ALR ? ["raster", "rays"] : ["rays"];
 const LIM = { gapPct: 0.5, dryBlob: 1.0, spillBlob: 1.0 };
-const tally = {}; for (const m of methods) tally[m] = { fail: 0, worst: { gapPct: 0, dryBlob: 0, spillBlob: 0, dblPct: 0, ovBlob: 0, ovPct: 0, thickBlob: 0 }, sum: { gapPct: 0, dblPct: 0 }, why: {}, ms: 0, stab: 0, det: 0 };
+const tally = {}; for (const m of methods) tally[m] = { fail: 0, worst: { gapPct: 0, dryBlob: 0, spillBlob: 0, dblPct: 0, ovBlob: 0, ovPct: 0, thickBlob: 0 }, sum: { gapPct: 0, dblPct: 0, across: 0 }, why: {}, ms: 0, stab: 0, det: 0 };
 for (let t = 0; t < TRIALS; t++) {
   const Y = randomYard(); if (Y.heads.length < 2) continue;
   for (const m of methods) {
@@ -199,7 +209,7 @@ for (let t = 0; t < TRIALS; t++) {
     if (r.ovBlob > 1) why.push("seam overlap short > 1 sq ft");
     if (r.thickBlob > 2) why.push("patch watered twice > 2 sq ft");
     for (const k of ["gapPct", "dryBlob", "spillBlob", "dblPct", "ovBlob", "ovPct", "thickBlob"]) T.worst[k] = Math.max(T.worst[k], r[k]);
-    T.sum.gapPct += r.gapPct; T.sum.dblPct += r.dblPct;
+    T.sum.gapPct += r.gapPct; T.sum.dblPct += r.dblPct; T.sum.across += r.acrossSqft || 0; T.worst.across = Math.max(T.worst.across || 0, r.acrossSqft || 0);
     // stability: raise one head's reach in 0.5 ft steps; its zone must not shrink and
     // nothing may start failing
     const k = Math.floor(rnd() * Y.heads.length), h = Y.heads[k], R0 = h.maxR;
@@ -219,8 +229,10 @@ for (let t = 0; t < TRIALS; t++) {
 }
 for (const m of methods) {
   const T = tally[m];
+  if (m === methods[0]) console.log(VARY ? "(every head its own throw)" : "(all heads the same throw, as on Irrigreen)");
   if (OVERLAP > 0 && m === "raster") console.log(`(seam overlap ${OVERLAP} ft: worst share of the overlap band missed ${T.worst.ovPct.toFixed(2)}%, largest missed patch ${T.worst.ovBlob.toFixed(2)} sq ft)`);
   console.log(`${m}: ${TRIALS - T.fail}/${TRIALS} yards pass · mean uncovered ${(T.sum.gapPct / TRIALS).toFixed(3)}% (worst ${T.worst.gapPct.toFixed(2)}%) · worst dry spot ${T.worst.dryBlob.toFixed(2)} sq ft · worst spray-where-it-can't ${T.worst.spillBlob.toFixed(2)} sq ft · mean overlap ${(T.sum.dblPct / TRIALS).toFixed(2)}% (largest patch watered twice away from a seam ${T.worst.thickBlob.toFixed(2)} sq ft) · ${(T.ms / TRIALS).toFixed(0)} ms/yard`);
+  console.log(`   lawn left dry because the only head that can water it would spray across >3 ft of another zone: mean ${(T.sum.across / TRIALS).toFixed(1)} sq ft/yard, worst ${(T.worst.across || 0).toFixed(1)} sq ft`);
   if (T.fail) console.log("   failures:", JSON.stringify(T.why));
 }
 process.exit(tally[methods[0]].fail ? 1 : 0);

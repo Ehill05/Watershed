@@ -15,15 +15,15 @@ const yards = [
     [{id:"1",x:25,y:25,maxR:30},{id:"2",x:60,y:20,maxR:26},{id:"3",x:95,y:28,maxR:32},{id:"4",x:100,y:70,maxR:24},{id:"5",x:92,y:100,maxR:30},{id:"6",x:55,y:100,maxR:28},{id:"7",x:22,y:95,maxR:34},{id:"8",x:20,y:60,maxR:20}]],
   // lawn wraps an L of house + garage; heads 1, 2, 3 sit round the inside corner,
   // 8 is by the garage's back wall
-  ["house + garage L, three heads at the corner", [{x:0,y:0},{x:120,y:0},{x:120,y:90},{x:0,y:90}],
+  ["house + garage L, three heads at the corner (all 30 ft)", [{x:0,y:0},{x:120,y:0},{x:120,y:90},{x:0,y:90}],
     [[{x:40,y:45},{x:75,y:45},{x:75,y:90},{x:40,y:90}], [{x:75,y:60},{x:100,y:60},{x:100,y:90},{x:75,y:90}]],
-    [{id:"1",x:77,y:57,maxR:30},{id:"2",x:72,y:42,maxR:26},{id:"3",x:103,y:58,maxR:32},{id:"8",x:102,y:88,maxR:20},{id:"4",x:20,y:20,maxR:34},{id:"5",x:38,y:70,maxR:22},{id:"6",x:110,y:15,maxR:30},{id:"7",x:60,y:12,maxR:28}]],
+    [{id:"1",x:77,y:57,maxR:30},{id:"2",x:72,y:42,maxR:30},{id:"3",x:103,y:58,maxR:30},{id:"8",x:102,y:88,maxR:30},{id:"4",x:20,y:20,maxR:30},{id:"5",x:38,y:70,maxR:30},{id:"6",x:110,y:15,maxR:30},{id:"7",x:60,y:12,maxR:30}]],
   // a wedge of lawn between a deck and the house corner, three heads round it: the
   // corner where a zone once overlapped its neighbour in a whole triangle
   (() => { const rot = (pts, a, cx, cy) => pts.map(([x, y]) => ({ x: cx + (x - cx) * Math.cos(a) - (y - cy) * Math.sin(a), y: cy + (x - cx) * Math.sin(a) + (y - cy) * Math.cos(a) }));
     return ["deck beside the house corner", [{x:0,y:0},{x:110,y:0},{x:110,y:80},{x:0,y:80}],
       [rot([[62,0],[110,0],[110,8],[80,8],[80,30],[62,30]], 0.35, 62, 30), rot([[38,22],[58,22],[58,38],[38,38]], 0.35, 62, 30)],
-      [{id:"1",x:22,y:40,maxR:26},{id:"2",x:64,y:58,maxR:28},{id:"3",x:88,y:36,maxR:26}]]; })(),
+      [{id:"1",x:22,y:40,maxR:28},{id:"2",x:64,y:58,maxR:28},{id:"3",x:88,y:36,maxR:28}]]; })(),
 ];
 let fails = 0; const methods = ["raster", "rays"];
 for (const [name, yard, obs, heads] of yards) for (const m of methods) {

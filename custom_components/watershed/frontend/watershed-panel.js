@@ -406,20 +406,101 @@ const ALR = {
       return exact(k, px, py);
     };
     const score = (k, px, py) => Math.hypot(px - live[k].x, py - live[k].y) / (live[k].maxR || MAX_THROW_FT);
-    // 3. label
+    // 3. label: a flood. Every head's front starts at once and grows outward square by
+    //    square, cheapest first (distance / reach; with equal throws, simply distance), and
+    //    a square belongs to the first front to reach it. Water only goes out in straight
+    //    lines, so a front takes a square only if the straight line back to its head
+    //    crosses no other head's ground. Fronts stop at each other, at walls and the lawn
+    //    edge, and at their throw.
     const lab = new Int16Array(W * H).fill(-1);
-    const best = new Float32Array(W * H).fill(Infinity);
-    live.forEach((h, k) => {
-      const R = h.maxR || MAX_THROW_FT;
-      const i0 = Math.max(0, Math.floor((h.x - R - x0) / g)), i1 = Math.min(W - 1, Math.ceil((h.x + R - x0) / g));
-      const j0 = Math.max(0, Math.floor((h.y - R - y0) / g)), j1 = Math.min(H - 1, Math.ceil((h.y + R - y0) / g));
-      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-        const px = x0 + (i + 0.5) * g, py = y0 + (j + 0.5) * g, q = g * 0.4;
-        if (!sees(k, px, py) && !sees(k, px - q, py - q) && !sees(k, px + q, py - q) && !sees(k, px - q, py + q) && !sees(k, px + q, py + q)) continue;
-        const s = score(k, px, py), idx = j * W + i;
-        if (s < best[idx] - 1e-9) { best[idx] = s; lab[idx] = k; }
+    const reserved = new Int16Array(W * H).fill(-1);
+    const sq = (k, i, j) => { const px = x0 + (i + 0.5) * g, py = y0 + (j + 0.5) * g, q = g * 0.4;
+      return sees(k, px, py) || sees(k, px - q, py - q) || sees(k, px + q, py - q) || sees(k, px - q, py + q) || sees(k, px + q, py + q); };
+    const NK = live.length;
+    const flood = () => {
+      lab.fill(-1);
+      const hs = [], hp = [], hk = [], tried = new Uint8Array(W * H * NK);
+      const less = (a, b) => hs[a] < hs[b] || (hs[a] === hs[b] && (hp[a] < hp[b] || (hp[a] === hp[b] && hk[a] < hk[b])));
+      const swap = (a, b) => { let t = hs[a]; hs[a] = hs[b]; hs[b] = t; t = hp[a]; hp[a] = hp[b]; hp[b] = t; t = hk[a]; hk[a] = hk[b]; hk[b] = t; };
+      const push = (sc, p, k) => { hs.push(sc); hp.push(p); hk.push(k); let n = hs.length - 1; while (n > 0) { const m = (n - 1) >> 1; if (!less(n, m)) break; swap(n, m); n = m; } };
+      const pop = () => { const r = [hp[0], hk[0]]; const n1 = hs.length - 1; swap(0, n1); hs.pop(); hp.pop(); hk.pop();
+        let n = 0; for (;;) { const a = 2 * n + 1, b = a + 1; let m = n; if (a < hs.length && less(a, m)) m = a; if (b < hs.length && less(b, m)) m = b; if (m === n) break; swap(n, m); n = m; } return r; };
+      const offer = (k, i, j) => {
+        if (i < 0 || j < 0 || i >= W || j >= H) return; const p = j * W + i;
+        if (lab[p] >= 0 || (reserved[p] >= 0 && reserved[p] !== k) || tried[p * NK + k]) return; tried[p * NK + k] = 1;
+        const h = live[k], px = x0 + (i + 0.5) * g, py = y0 + (j + 0.5) * g;
+        if (Math.hypot(px - h.x, py - h.y) > (h.maxR || MAX_THROW_FT) + g || !sq(k, i, j)) return;
+        push(score(k, px, py), p, k);
+      };
+      live.forEach((h, k) => offer(k, Math.floor((h.x - x0) / g), Math.floor((h.y - y0) / g)));
+      while (hs.length) {
+        const [p, k] = pop(); if (lab[p] >= 0) continue;
+        const i = p % W, j = (p - i) / W, h = live[k], px = x0 + (i + 0.5) * g, py = y0 + (j + 0.5) * g, d = Math.hypot(px - h.x, py - h.y);
+        if (reserved[p] !== k && d > g * 1.5) {
+          // (a line that only grazes a neighbour's edge - under 1 ft of its ground, as along
+          //  a seam drawn in 3 in squares - isn't blocked)
+          let blocked = false, foreign = 0;
+          for (let t = g / 2; t < d - g * 0.75; t += g / 2) {
+            const qi = Math.floor((h.x + (px - h.x) * t / d - x0) / g), qj = Math.floor((h.y + (py - h.y) * t / d - y0) / g);
+            const L = lab[qj * W + qi]; if (L >= 0 && L !== k && (foreign += g / 2) > 1) { blocked = true; break; }
+          }
+          if (blocked) continue;
+        }
+        lab[p] = k;
+        for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) if (di || dj) offer(k, i + di, j + dj);
       }
-    });
+    };
+    // Lawn no front reached (it sits behind someone else's ground for every head that can
+    // water it; with equal throws that only happens round walls) is still watered: by the
+    // best head that can see it, which has to spray across the ground in between, so that
+    // ground is set aside for it too and the flood is run again. One zone covers it, not two.
+    const leftovers = () => {
+      const best = new Float32Array(W * H).fill(Infinity), who = new Int16Array(W * H).fill(-1);
+      live.forEach((h, k) => {
+        const R = h.maxR || MAX_THROW_FT;
+        const i0 = Math.max(0, Math.floor((h.x - R - x0) / g)), i1 = Math.min(W - 1, Math.ceil((h.x + R - x0) / g));
+        const j0 = Math.max(0, Math.floor((h.y - R - y0) / g)), j1 = Math.min(H - 1, Math.ceil((h.y + R - y0) / g));
+        for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+          const p = j * W + i; if (lab[p] >= 0) continue;
+          const px = x0 + (i + 0.5) * g, py = y0 + (j + 0.5) * g, d = Math.hypot(px - h.x, py - h.y);
+          if (d > R || !sq(k, i, j)) continue;
+          // the head that has to spray across the least of other zones' ground to get there
+          // (then the nearest), so the crossing - and the ground set aside for it - is smallest
+          let cross = 0;
+          for (let t = g / 2; t < d; t += g / 2) {
+            const qi = Math.floor((h.x + (px - h.x) * t / d - x0) / g), qj = Math.floor((h.y + (py - h.y) * t / d - y0) / g);
+            const L = lab[qj * W + qi]; if (L >= 0 && L !== k) cross += g / 2;
+          }
+          // past 3 ft of someone else's zone it isn't worth it: the patch is left dry (Check
+          // coverage shows it) rather than a zone reaching right across its neighbour
+          if (cross > 3) continue;
+          const sc = cross * 1000 + score(k, px, py); if (sc < best[p]) { best[p] = sc; who[p] = k; }
+        }
+      });
+      return who;
+    };
+    flood();
+    for (let round = 0; round < 3; round++) {
+      const who = leftovers(); let added = 0;
+      for (let p = 0; p < W * H; p++) {
+        const k = who[p]; if (k < 0) continue;
+        if (reserved[p] !== k) { reserved[p] = k; added++; }
+        const i = p % W, j = (p - i) / W, h = live[k], px = x0 + (i + 0.5) * g, py = y0 + (j + 0.5) * g, d = Math.hypot(px - h.x, py - h.y);
+        for (let t = g / 2; t < d; t += g / 2) {
+          const qi = Math.floor((h.x + (px - h.x) * t / d - x0) / g), qj = Math.floor((h.y + (py - h.y) * t / d - y0) / g);
+          for (const [ai, aj] of [[qi, qj], [qi + 1, qj], [qi - 1, qj], [qi, qj + 1], [qi, qj - 1]]) {
+            if (ai < 0 || aj < 0 || ai >= W || aj >= H) continue;
+            const q = aj * W + ai, L = lab[q];
+            if (reserved[q] >= 0 || L === k || L < 0 || !sq(k, ai, aj)) continue;
+            const o = live[L]; if (Math.hypot(x0 + (ai + 0.5) * g - o.x, y0 + (aj + 0.5) * g - o.y) < 2) continue;   // right by its own head stays
+            reserved[q] = k; added++;
+          }
+        }
+      }
+      if (!added) break;
+      flood();
+    }
+    { const who = leftovers(); for (let p = 0; p < W * H; p++) if (who[p] >= 0) lab[p] = who[p]; }
     const cx = (i) => x0 + (i + 0.5) * g, cy = (j) => y0 + (j + 0.5) * g;
     const nextBest = (idx, not) => {
       const i = idx % W, j = (idx - i) / W, px = cx(i), py = cy(j);
@@ -553,58 +634,6 @@ const ALR = {
       return ALR.toRing(h, prof, opt.maxPoints || MAX_POINTS, pix, g);
     };
     let rings = live.map((h, k) => outline(h, k));
-    // 6. a head sprays one distance per direction, so to reach its farthest ground it may
-    //    have to spray across ground labelled for a neighbour. Where a square lies well
-    //    inside another head's outline (beyond the seam overlap), that head waters it
-    //    anyway: give it the square. The neighbour's outline then shrinks back if that was
-    //    its outer edge, and the square is watered by one zone instead of two. Squares only
-    //    ever move to a zone that already covers them, so this settles in a few rounds.
-    const deepIn = (ring) => {   // squares inside the ring and > ov + 9 in from its edge
-      const n = ring.length; if (n < 3) return null;
-      let rx0 = Infinity, ry0 = Infinity, rx1 = -Infinity, ry1 = -Infinity;
-      for (const p of ring) { rx0 = Math.min(rx0, p.x); ry0 = Math.min(ry0, p.y); rx1 = Math.max(rx1, p.x); ry1 = Math.max(ry1, p.y); }
-      const i0 = Math.max(0, Math.floor((rx0 - x0) / g)), i1 = Math.min(W - 1, Math.ceil((rx1 - x0) / g));
-      const j0 = Math.max(0, Math.floor((ry0 - y0) / g)), j1 = Math.min(H - 1, Math.ceil((ry1 - y0) / g));
-      const BW = i1 - i0 + 1, BH = j1 - j0 + 1, inside = new Uint8Array(BW * BH);
-      for (let j = j0; j <= j1; j++) {   // scanline fill at square centres
-        const y = y0 + (j + 0.5) * g, xs = [];
-        for (let a = 0; a < n; a++) { const P = ring[a], Q = ring[(a + 1) % n]; if ((P.y > y) !== (Q.y > y)) xs.push(P.x + (y - P.y) * (Q.x - P.x) / (Q.y - P.y)); }
-        xs.sort((u, v) => u - v);
-        for (let c = 0; c + 1 < xs.length; c += 2) {
-          const a0 = Math.max(i0, Math.ceil((xs[c] - x0) / g - 0.5)), a1 = Math.min(i1, Math.floor((xs[c + 1] - x0) / g - 0.5));
-          for (let i = a0; i <= a1; i++) inside[(j - j0) * BW + (i - i0)] = 1;
-        }
-      }
-      // chamfer distance (3-4) to the nearest square outside
-      const d = new Float32Array(BW * BH), BIG = 1e9;
-      for (let q = 0; q < d.length; q++) d[q] = inside[q] ? BIG : 0;
-      for (let j = 0; j < BH; j++) for (let i = 0; i < BW; i++) { const q = j * BW + i; if (!d[q]) continue; let v = d[q];
-        v = Math.min(v, i > 0 ? d[q - 1] + 3 : 3, j > 0 ? d[q - BW] + 3 : 3, i > 0 && j > 0 ? d[q - BW - 1] + 4 : 4, i < BW - 1 && j > 0 ? d[q - BW + 1] + 4 : 4); d[q] = v; }
-      for (let j = BH - 1; j >= 0; j--) for (let i = BW - 1; i >= 0; i--) { const q = j * BW + i; if (!d[q]) continue; let v = d[q];
-        v = Math.min(v, i < BW - 1 ? d[q + 1] + 3 : 3, j < BH - 1 ? d[q + BW] + 3 : 3, i < BW - 1 && j < BH - 1 ? d[q + BW + 1] + 4 : 4, i > 0 && j < BH - 1 ? d[q + BW - 1] + 4 : 4); d[q] = v; }
-      return { i0, j0, BW, BH, d, lim: (ov + 0.75) / g * 3 };
-    };
-    // (a square moves at most once: where two outlines each reach deep over the other's
-    //  ground, the first move stands rather than the square bouncing back and forth)
-    const movedOnce = new Uint8Array(W * H);
-    for (let round = 0; round < 4; round++) {
-      const masks = rings.map(deepIn), changed = new Set();
-      for (let p = 0; p < W * H; p++) {
-        const j0w = lab[p]; if (j0w < 0 || movedOnce[p]) continue;
-        const i = p % W, j = (p - i) / W;
-        let bk = -1, bs = Infinity;
-        for (let k = 0; k < live.length; k++) {
-          if (k === j0w) continue; const M = masks[k]; if (!M) continue;
-          const a = i - M.i0, b = j - M.j0; if (a < 0 || b < 0 || a >= M.BW || b >= M.BH || M.d[b * M.BW + a] <= M.lim) continue;
-          const q4 = g * 0.4, X = cx(i), Y = cy(j);
-          if (!sees(k, X, Y) && !sees(k, X - q4, Y - q4) && !sees(k, X + q4, Y - q4) && !sees(k, X - q4, Y + q4) && !sees(k, X + q4, Y + q4)) continue;
-          const sc = score(k, X, Y); if (sc < bs) { bs = sc; bk = k; }
-        }
-        if (bk >= 0) { changed.add(j0w); changed.add(bk); lab[p] = bk; movedOnce[p] = 1; }
-      }
-      if (!changed.size) break;
-      for (const k of changed) rings[k] = outline(live[k], k);
-    }
     live.forEach((h, k) => { polys[h.id] = rings[k]; });
     return { polys, grid: { x0, y0, g, W, H, lab }, heads: live };
   },
@@ -3619,13 +3648,13 @@ class WatershedPanel extends HTMLElement {
       this._clearCoverage(); if (this._afReport && this._afReport.kind === "coverage") { this._afReport.stale = true; this._renderAfReport(); }
     }
     this._lHeads.clearLayers(); this._lBound.clearLayers(); this._lZones.clearLayers(); this._lObstacles.clearLayers(); this._lRing.clearLayers();
-    // full throw of every numbered head (its Reach: your figure, its controller shape, or the maximum throw)
+    // full throw of every numbered head (the maximum throw, or a Reach you set for it)
     if (this._lThrow) {
       this._lThrow.clearLayers();
       for (const h of this._map.heads) {
         const r = this._headReach(h), sel = this._selHead === h.id;
         L.circle([h.lat, h.lng], { radius: r.ft / FT_PER_M, color: h.zone == null ? "#8a96a0" : "#E0A33C", weight: sel ? 2 : 1.25, opacity: sel ? 0.95 : 0.7, dashArray: r.from === "max" ? "5 5" : null, fill: true, fillOpacity: sel ? 0.06 : 0.03, interactive: false })
-          .bindTooltip(`${h.zone != null ? "Zone " + h.zone + ": " : ""}${r.ft.toFixed(1)} ft (${r.from === "set" ? "your reach" : r.from === "controller" ? "controller shape" : "max throw"})`, { sticky: true }).addTo(this._lThrow);
+          .bindTooltip(`${h.zone != null ? "Zone " + h.zone + ": " : ""}${r.ft.toFixed(1)} ft (${r.from === "set" ? "your reach" : "max throw"})`, { sticky: true }).addTo(this._lThrow);
       }
     }
     this._zonePolys = {}; this._headMk = {}; if (this._lAnim && !(this._anim && this._anim.demo)) this._lAnim.clearLayers();
@@ -3738,10 +3767,12 @@ class WatershedPanel extends HTMLElement {
   _dirOf(h) { return (h && h.reverse ? -1 : 1) * this._sysDir(); }
   /* How far a head reaches, for auto-layout: your own figure for it, else the farthest
      point of its stored controller shape, else the yard-wide maximum throw. */
+  /* Every Irrigreen head throws the same distance (each is its own valve; system pressure
+     sets the throw), so all heads use the throw from Settings. A Reach typed for one head
+     (e.g. it has a flow restrictor) overrides it. The controller's stored shape is NOT a
+     reach: it is drawn to fit the lawn, so tucked-in zones would look short-throwing. */
   _headReach(h) {
     if (h && h.reachFt > 0) return { ft: Math.min(h.reachFt, 45), from: "set" };
-    const sh = this._ctrlShape(h);
-    if (sh) { const m = Math.max(...sh.points.map((q) => +q.dist_ft || 0)); if (m >= 3) return { ft: Math.min(m, 45), from: "controller" }; }
     return { ft: this._maxThrow(), from: "max" };
   }
   _ctrlShape(h) {
@@ -4196,7 +4227,7 @@ class WatershedPanel extends HTMLElement {
       row2 = `<span class="seg">${ht("place", "Place")}${ht("move", "Select / move")}${ht("orient", "Orient")}${ht("refs", "Reference points")}</span>
         <button id="locate" ${sh ? "" : "disabled"} title="pin this head down precisely: tape measure from reference points, or an RTK mower or handheld receiver">Locate…</button>
         <span class="lbl">Zone</span><select id="assign" ${sh ? "" : "disabled"}>${aopts}</select>
-        ${sh ? (() => { const r = this._headReach(sh); return `<span class="lbl" title="How far this head throws, for Auto-layout. Blank uses ${r.from === "controller" ? "the farthest point of its controller shape" : "the maximum throw in Settings"}.">Reach</span><input id="reach" type="number" min="5" max="45" step="0.5" style="width:64px" value="${sh.reachFt > 0 ? sh.reachFt : ""}" placeholder="${r.from === "set" ? "" : r.ft.toFixed(1)}"><span class="lbl">ft</span>`; })() : ""}
+        ${sh ? (() => { const r = this._headReach(sh); return `<span class="lbl" title="How far this head throws, for Auto-layout. Leave blank: every head throws the same distance, the maximum throw in Settings. Only set it for a head that throws differently, e.g. one with a flow restrictor.">Reach</span><input id="reach" type="number" min="5" max="45" step="0.5" style="width:64px" value="${sh.reachFt > 0 ? sh.reachFt : ""}" placeholder="${r.from === "set" ? "" : r.ft.toFixed(1)}"><span class="lbl">ft</span>`; })() : ""}
         <button id="delhead" ${sh ? "" : "disabled"} title="remove the selected head (or press Delete)">Delete head</button>
         ${this._headTool === "orient" ? `<button id="flipdir" ${this._ctrlShape(sh) ? "" : "disabled"}>${sh && sh.reverse ? "Sweep: reversed" : "Sweep: normal"}</button>
         <button id="ctrlshape" ${this._ctrlShape(sh) ? "" : "disabled"}>Use controller shape</button>` : ""}`;
