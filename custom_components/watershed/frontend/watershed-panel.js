@@ -12,7 +12,7 @@
  */
 
 // Irrigreen spec: programmable throw 5-30 ft per head.
-const WS_VERSION = "0.25.2";
+const WS_VERSION = "0.26.0";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -228,32 +228,103 @@ const AL = {
     }
     return out;
   },
+  /* Can head j spray point (px, py)? Within its reach, not through an obstacle, and
+     not across the edge of its own yard area (j.piece). */
+  sees(j, px, py, obstacles) {
+    const vx = px - j.x, vy = py - j.y, d = Math.hypot(vx, vy);
+    if (d < 1e-6) return true;
+    if (d > (j.maxR || MAX_THROW_FT) + 1e-6) return false;
+    const dx = vx / d, dy = vy / d;
+    if (obstacles) for (const ob of obstacles) if (ob.length >= 3 && AL.rayToPoly(j.x, j.y, dx, dy, ob) < d - 1e-6) return false;
+    if (j.piece && j.piece.length >= 3 && AL.reachIn(j.piece, j.x, j.y, dx, dy, 3) < d - 0.05) return false;
+    return true;
+  },
+  /* The area head h waters in an auto-layout: every point it can reach that no
+     neighbour has a better claim to. A neighbour's claim is the "power" bisector
+     (equal for equal reach; a head with longer reach claims more), and only counts
+     where that neighbour can actually reach - so the far side of a garage corner
+     goes to whichever head can see it, rather than to nobody. Rays are cast every
+     degree and exactly at every corner of the yard and obstacles, so corners are
+     kept instead of being cut off. */
   zoneFor(h, heads, boundary, obstacles) {
+    const R = h.maxR || MAX_THROW_FT, angles = [];
+    for (let deg = 0; deg < 360; deg += 1) angles.push(deg * Math.PI / 180);
+    const corners = [];
+    if (boundary) corners.push(...boundary);
+    if (obstacles) for (const ob of obstacles) corners.push(...ob);
+    for (const c of corners) {
+      const dx = c.x - h.x, dy = c.y - h.y;
+      if (dx * dx + dy * dy > (R + 1) * (R + 1) || (dx === 0 && dy === 0)) continue;
+      const a = Math.atan2(dy, dx); angles.push(a - 0.002, a, a + 0.002);
+    }
+    angles.sort((x, y) => x - y);
     const samples = [];
-    for (let deg = 0; deg < 360; deg += 2) {
-      const th = deg * Math.PI / 180, dx = Math.cos(th), dy = Math.sin(th);
-      // what the head could reach: the system's full throw, in every direction. (The
-      // controller's stored shapes are for Auto-fit; Auto-layout plans from scratch.)
-      let r = h.maxR || MAX_THROW_FT;
+    for (const th of angles) {
+      const dx = Math.cos(th), dy = Math.sin(th);
+      let r = R;
       if (boundary && boundary.length >= 3) r = Math.min(r, AL.reachIn(boundary, h.x, h.y, dx, dy, 3));
       if (obstacles) for (const ob of obstacles) { if (ob.length >= 3) r = Math.min(r, AL.rayToPoly(h.x, h.y, dx, dy, ob)); }
-      for (const j of heads) {
-        if (j.id === h.id) continue;
-        const proj = dx * (j.x - h.x) + dy * (j.y - h.y);
-        if (proj > 1e-6) { const d2 = (j.x - h.x) ** 2 + (j.y - h.y) ** 2; r = Math.min(r, d2 / (2 * proj)); }
+      // walk out along the ray; stop where a neighbour that can water the spot has the
+      // better claim to it (coarse steps, then narrowed down to a few cm)
+      const others = heads.filter((j) => j.id !== h.id && Math.hypot(j.x - h.x, j.y - h.y) < R + (j.maxR || MAX_THROW_FT));
+      const lost = (t) => {
+        const px = h.x + dx * t, py = h.y + dy * t, ph = t * t - R * R;
+        for (const j of others) {
+          const pj = (px - j.x) ** 2 + (py - j.y) ** 2 - (j.maxR || MAX_THROW_FT) ** 2;
+          if (pj < ph - 1e-9 && AL.sees(j, px, py, obstacles)) return true;
+        }
+        return false;
+      };
+      if (others.length && r > 0) {
+        let good = 0, t = 0.5;
+        while (t < r && !lost(t)) { good = t; t += 0.5; }
+        if (t < r) {
+          let bad = t;
+          while (bad - good > 0.05) { const m = (good + bad) / 2; if (lost(m)) bad = m; else good = m; }
+          r = good;
+        }
       }
       if (r > 0.2 && isFinite(r)) samples.push({ x: h.x + dx * r, y: h.y + dy * r });
     }
     if (samples.length < 3) return [];
-    let tol = 0.5, ring = AL.rdp(samples, tol);
-    while (ring.length > MAX_POINTS - 2) { tol *= 1.5; ring = AL.rdp(samples, tol); }
-    // the samples run 0..358 deg, so the last point sits right beside the first:
-    // drop it when it adds nothing, so no two vertices overlap where the ring closes
+    let tol = 0.25, ring = AL.rdp(samples, tol);
+    while (ring.length > MAX_POINTS - 2) { tol *= 1.4; ring = AL.rdp(samples, tol); }
+    // the samples run all the way round, so the last point sits right beside the
+    // first: drop it when it adds nothing, so no two vertices overlap where it closes
     while (ring.length > 3) {
       const a = ring[ring.length - 1], b = ring[0], c = ring[ring.length - 2];
-      if (Math.hypot(a.x - b.x, a.y - b.y) < 2 || AL.perp(a, c, b) < tol) ring.pop(); else break;
+      if (Math.hypot(a.x - b.x, a.y - b.y) < 1 || AL.perp(a, c, b) < tol) ring.pop(); else break;
     }
-    return AL.reinforce(ring, 8, MAX_POINTS);
+    return AL.reinforce(AL.coverChords(ring, samples, h, tol), 8, MAX_POINTS);
+  },
+  /* Simplifying to the controller's point limit draws straight lines across curves
+     and bends, which leaves thin unwatered slivers along the edges. Push each kept
+     corner out from the head just far enough that the straight edges cover the
+     samples they replaced (never more than the simplification tolerance): a few
+     inches of overspray instead of a strip of dry lawn. */
+  coverChords(ring, samples, h, tol) {
+    const n = ring.length; if (n < 3) return ring;
+    const idx = ring.map((p) => samples.indexOf(p));
+    if (idx.some((i) => i < 0)) return ring;
+    const push = new Array(n).fill(0);
+    for (let k = 0; k < n; k++) {
+      const i0 = idx[k], i1 = idx[(k + 1) % n], A = ring[k], B = ring[(k + 1) % n];
+      const ex = B.x - A.x, ey = B.y - A.y, L = Math.hypot(ex, ey) || 1e-9;
+      // outward = away from the head
+      const nx = ey / L, ny = -ex / L, side = Math.sign((A.x - h.x) * nx + (A.y - h.y) * ny) || 1;
+      let worst = 0;
+      for (let i = (i0 + 1) % samples.length; i !== i1; i = (i + 1) % samples.length) {
+        const q = samples[i], out = ((q.x - A.x) * nx + (q.y - A.y) * ny) * side;
+        if (out > worst) worst = out;
+      }
+      worst = Math.min(worst, tol);
+      push[k] = Math.max(push[k], worst); push[(k + 1) % n] = Math.max(push[(k + 1) % n], worst);
+    }
+    return ring.map((p, k) => {
+      if (!push[k]) return p;
+      const vx = p.x - h.x, vy = p.y - h.y, d = Math.hypot(vx, vy) || 1e-9;
+      return { x: p.x + vx / d * push[k], y: p.y + vy / d * push[k] };
+    });
   },
 };
 
@@ -3136,6 +3207,14 @@ class WatershedPanel extends HTMLElement {
   }
   _sysDir() { return this._settings().shapeCCW ? -1 : 1; }
   _dirOf(h) { return (h && h.reverse ? -1 : 1) * this._sysDir(); }
+  /* How far a head reaches, for auto-layout: your own figure for it, else the farthest
+     point of its stored controller shape, else the yard-wide maximum throw. */
+  _headReach(h) {
+    if (h && h.reachFt > 0) return { ft: Math.min(h.reachFt, 45), from: "set" };
+    const sh = this._ctrlShape(h);
+    if (sh) { const m = Math.max(...sh.points.map((q) => +q.dist_ft || 0)); if (m >= 3) return { ft: Math.min(m, 45), from: "controller" }; }
+    return { ft: this._maxThrow(), from: "max" };
+  }
   _ctrlShape(h) {
     const shapes = (this._data && this._data.zone_shapes) || {};
     const sh = h && h.zone != null ? shapes[String(h.zone)] : null;
@@ -3522,25 +3601,28 @@ class WatershedPanel extends HTMLElement {
     const pieces = (this._map.boundaries || []).filter((b) => b.points && b.points.length >= 3);
     const ft = (pts) => pts.map((p) => this._toFeet(p.lat, p.lng));
     const maxR = this._maxThrow();
-    const all = this._map.heads.map((h) => ({ id: h.id, zone: h.zone, src: h, maxR, ...this._toFeet(h.lat, h.lng) }));
+    // each head's reach: its own setting (Heads → Reach) or the yard-wide maximum throw
+    const all = this._map.heads.map((h) => ({ id: h.id, zone: h.zone, src: h, maxR: this._headReach(h).ft, ...this._toFeet(h.lat, h.lng) }));
     const obstacles = obs.map((o) => ft(o.points));
+    const piecesFt = pieces.map((b) => ft(b.points));
+    // a head on the lawn's edge may sit on, or just outside, the line you drew: spray
+    // is worked out from the nearest point on the lawn, within the area it's in
+    for (const h of all) {
+      h.inObstacle = obs.some((o) => this._inPoly(h.src.lat, h.src.lng, o.points));
+      if (!piecesFt.length) continue;
+      let best = null, bd = Infinity;
+      for (const P of piecesFt) {
+        const sn = AL.snapIn(h.x, h.y, P, 3);
+        if (sn) { const d = Math.hypot(sn.x - h.x, sn.y - h.y); if (d < bd) { bd = d; best = { P, s: sn }; } }
+      }
+      if (best) { h.piece = best.P; h.x = best.s.x; h.y = best.s.y; } else h.offLawn = true;
+    }
     const notes = [], zones = {};
     for (const h of all) {
       if (h.zone == null) continue;                       // unassigned: still blocks neighbours, gets no zone
-      if (obs.some((o) => this._inPoly(h.src.lat, h.src.lng, o.points))) { zones[h.zone] = []; notes.push(`zone ${h.zone} is inside an obstacle`); continue; }
-      let piece = null, from = h;
-      if (pieces.length) {
-        // a head on the lawn's edge may sit on, or just outside, the line you drew:
-        // spray is worked out from the nearest point on the lawn
-        let best = null, bd = Infinity;
-        for (const b of pieces) {
-          const P = ft(b.points), s = AL.snapIn(h.x, h.y, P, 3);
-          if (s) { const d = Math.hypot(s.x - h.x, s.y - h.y); if (d < bd) { bd = d; best = { P, s }; } }
-        }
-        if (!best) { zones[h.zone] = []; notes.push(`zone ${h.zone}'s head is more than 3 ft outside every yard area`); continue; }
-        piece = best.P; from = { ...h, x: best.s.x, y: best.s.y };
-      }
-      const poly = AL.zoneFor(from, all, piece, obstacles);
+      if (h.inObstacle) { zones[h.zone] = []; notes.push(`zone ${h.zone} is inside an obstacle`); continue; }
+      if (h.offLawn) { zones[h.zone] = []; notes.push(`zone ${h.zone}'s head is more than 3 ft outside every yard area`); continue; }
+      const poly = AL.zoneFor(h, all.filter((j) => !j.inObstacle), h.piece || null, obstacles);
       zones[h.zone] = poly.map((p) => this._toLatLng(p.x, p.y));
     }
     const un = all.filter((h) => h.zone == null).length;
@@ -3579,6 +3661,7 @@ class WatershedPanel extends HTMLElement {
       row2 = `<span class="seg">${ht("place", "Place")}${ht("move", "Select / move")}${ht("orient", "Orient")}${ht("refs", "Reference points")}</span>
         <button id="locate" ${sh ? "" : "disabled"} title="pin this head down precisely: tape measure from reference points, or an RTK mower or handheld receiver">Locate…</button>
         <span class="lbl">Zone</span><select id="assign" ${sh ? "" : "disabled"}>${aopts}</select>
+        ${sh ? (() => { const r = this._headReach(sh); return `<span class="lbl" title="How far this head throws, for Auto-layout. Blank uses ${r.from === "controller" ? "the farthest point of its controller shape" : "the maximum throw in Settings"}.">Reach</span><input id="reach" type="number" min="5" max="45" step="0.5" style="width:64px" value="${sh.reachFt > 0 ? sh.reachFt : ""}" placeholder="${r.from === "set" ? "" : r.ft.toFixed(1)}"><span class="lbl">ft</span>`; })() : ""}
         <button id="delhead" ${sh ? "" : "disabled"} title="remove the selected head (or press Delete)">Delete head</button>
         ${this._headTool === "orient" ? `<button id="flipdir" ${this._ctrlShape(sh) ? "" : "disabled"}>${sh && sh.reverse ? "Sweep: reversed" : "Sweep: normal"}</button>
         <button id="ctrlshape" ${this._ctrlShape(sh) ? "" : "disabled"}>Use controller shape</button>` : ""}`;
@@ -3616,6 +3699,11 @@ class WatershedPanel extends HTMLElement {
     on("ctrlshape", () => this._useCtrlShape());
     on("delhead", () => this._deleteHead(this._selHeadObj()));
     on("locate", () => this._openLocate());
+    const rch = tb.querySelector("#reach"); if (rch) rch.addEventListener("change", () => {
+      const h = this._selHeadObj(); if (!h) return; const v = parseFloat(rch.value);
+      if (v >= 5 && v <= 45) h.reachFt = v; else delete h.reachFt;
+      this._dirty = true; this._renderMapToolbar();
+    });
     on("zonesel", (el) => { const n = parseInt(el.value, 10); if (isNaN(n)) return; this._selectHead(this._map.heads.find((h) => h.zone === n)); this._renderMapToolbar(); this._redraw(); });
     on("auto", () => this._autoLayout());
     on("autofit", () => this._autoFit());
