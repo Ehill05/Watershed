@@ -12,7 +12,7 @@
  */
 
 // Irrigreen spec: programmable throw 5-30 ft per head.
-const WS_VERSION = "0.25.1";
+const WS_VERSION = "0.25.2";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -265,14 +265,15 @@ class WatershedPanel extends HTMLElement {
     this._map = null;            // saved layout {heads,boundaries,obstacles,zones,profiles,satellite,settings,center}
     this._edit = false; this._sub = "areas"; this._headTool = "place"; this._zoneTool = "fit";
     this._mode = "view"; this._selZone = null; this._zonePage = null; this._showIds = false;
-    this._lmap = null; this._anchor = null; this._saveMsg = ""; this._dirty = false;
+    this._lmap = null; this._anchor = null; this._saveMsg = ""; this.__dirty = false;
     this._ctlMsg = null; this._ctlBusy = false;   // watering-control feedback + in-flight guard
   }
   set hass(h) {
     this._hass = h;
-    if (!this._built) { this._built = true; this._keyFn = (e) => this._onKey(e); window.addEventListener("keydown", this._keyFn); this._build(); this._refresh(); this._loadMap(); this._timer = setInterval(() => this._refresh(), 10000); }
+    if (!this._built) { this._built = true; this._keyFn = (e) => this._onKey(e); window.addEventListener("keydown", this._keyFn);
+      if (!this._visFn) { this._visFn = () => { if (document.visibilityState === "hidden") this._flushSave(); }; document.addEventListener("visibilitychange", this._visFn); } this._build(); this._refresh(); this._loadMap(); this._timer = setInterval(() => this._refresh(), 10000); }
   }
-  disconnectedCallback() { if (this._keyFn) { window.removeEventListener("keydown", this._keyFn); this._keyFn = null; this._built = false; } this._tickLive(false); if (this._timer) clearInterval(this._timer); if (this._lmap) { this._lmap.remove(); this._lmap = null; } }
+  disconnectedCallback() { this._flushSave(); if (this._keyFn) { window.removeEventListener("keydown", this._keyFn); this._keyFn = null; this._built = false; } this._tickLive(false); if (this._timer) clearInterval(this._timer); if (this._lmap) { this._lmap.remove(); this._lmap = null; } }
 
   async _refresh() {
     if (!this._hass) return;
@@ -287,7 +288,17 @@ class WatershedPanel extends HTMLElement {
   _settings() { return this._map && this._map.settings ? this._map.settings : DEFAULT_SETTINGS; }
   async _loadMap() {
     const def = { heads: [], boundaries: [], obstacles: [], zones: {}, profiles: [], activeProfile: null, satellite: { provider: "none", url: "", layer: "osm" }, settings: null, center: null };
-    try { this._map = await this._hass.connection.sendMessagePromise({ type: "watershed/get_map" }); } catch (e) { this._map = def; }
+    // Unsaved edits from before the page was hidden stay; they save on their own.
+    if (this._map && this._dirty) { this._renderNav(); this._renderBody(); return; }
+    let got;
+    try { got = await this._hass.connection.sendMessagePromise({ type: "watershed/get_map" }); this._mapLoadErr = null; }
+    catch (e) {
+      // Never start from an empty layout because of a failed read: that would save over yours.
+      this._mapLoadErr = (e && (e.message || e.code)) || "no reply";
+      if (this._map) { this._renderNav(); this._renderBody(); return; }
+      got = def;
+    }
+    this._map = got; this._mapLoadFailed = got === def;
     const m = this._map = (this._map && typeof this._map === "object") ? this._map : def;
     if (!Array.isArray(m.boundaries)) m.boundaries = (Array.isArray(m.boundary) && m.boundary.length) ? [{ points: m.boundary }] : [];
     delete m.boundary;
@@ -303,14 +314,55 @@ class WatershedPanel extends HTMLElement {
     m.heads.forEach((h, i) => { if (!h.id) h.id = "h" + Date.now().toString(36) + i; if (h.zone === undefined) h.zone = null; });
     this._renderNav(); this._renderBody();
   }
-  async _saveMap() {
-    this._map.updated = new Date().toISOString();
-    try { await this._hass.connection.sendMessagePromise({ type: "watershed/save_map", map: this._map }); this._dirty = false; this._saveMsg = "Saved"; }
-    catch (e) { this._saveMsg = "Save failed (kept locally)"; }
-    this._afterSave(); setTimeout(() => { this._saveMsg = ""; this._afterSave(); }, 2500);
+  /* Every change to the layout marks it dirty, which saves it automatically a moment
+     later (and right away if the page is closed or hidden). Saves are queued, never
+     overlapping, and an edit made while a save is in flight is saved after it. */
+  get _dirty() { return !!this.__dirty; }
+  set _dirty(v) {
+    this.__dirty = !!v;
+    if (v) { this._rev = (this._rev || 0) + 1; clearTimeout(this._autoT); this._autoT = setTimeout(() => this._autoSave(), 1500); }
   }
+  _autoSave() {
+    if (!this._dirty || !this._map) return;
+    // don't save half a shape the user is still drawing; try again shortly
+    const drawing = (this._curBound != null || this._curObs != null) && this._edit;
+    if (drawing) { clearTimeout(this._autoT); this._autoT = setTimeout(() => this._autoSave(), 3000); return; }
+    this._saveMap();
+  }
+  async _saveMap() {
+    if (!this._map || !this._hass) return;
+    if (this._mapLoadFailed) {           // we never read your saved layout: don't overwrite it
+      this._saveMsg = "Not saved: layout didn't load"; this._saveErr = this._mapLoadErr; this._afterSave();
+      this._loadMap(); return;
+    }
+    clearTimeout(this._autoT);
+    if (this._saving) { this._saveAgain = true; return this._saving; }
+    const rev = this._rev || 0;
+    this._map.updated = new Date().toISOString();
+    this._saveMsg = "Saving…"; this._afterSave();
+    this._saving = (async () => {
+      try {
+        await this._hass.connection.sendMessagePromise({ type: "watershed/save_map", map: this._map });
+        if ((this._rev || 0) === rev) this.__dirty = false;
+        this._saveMsg = "Saved"; this._saveErr = null;
+      } catch (e) {
+        this._saveErr = (e && (e.message || e.code)) || "no reply";
+        this._saveMsg = "Not saved: retry";
+      }
+    })();
+    await this._saving; this._saving = null;
+    if (this._saveAgain || (this._dirty && !this._saveErr)) { this._saveAgain = false; if (this._dirty) return this._saveMap(); }
+    this._afterSave();
+    clearTimeout(this._msgT);
+    if (!this._saveErr) this._msgT = setTimeout(() => { this._saveMsg = ""; this._afterSave(); }, 2500);
+  }
+  _flushSave() { if (this._dirty && this._map && this._hass) this._saveMap(); }
   _afterSave() {
-    if (this._tab === "yard") this._renderMapToolbar();
+    if (this._tab === "yard" || this._tab === "editor") {
+      const b = this.shadowRoot.getElementById("save");
+      if (b) { b.textContent = this._saveMsg || (this._dirty ? "Save changes" : "Saved"); b.title = this._saveErr ? "Last save failed: " + this._saveErr : ""; b.classList.toggle("bad", !!this._saveErr); }
+      else if (this._tab === "yard") this._renderMapToolbar();
+    }
     else if (this._tab === "settings") { const b = this.shadowRoot.getElementById("setsave"); if (b) b.textContent = this._saveMsg || "Save settings"; }
   }
 
@@ -477,6 +529,7 @@ class WatershedPanel extends HTMLElement {
         .tools .spacer{flex:1;} select,input{background:#1b242d;border:1px solid var(--line);color:var(--ink);padding:6px 8px;border-radius:8px;font-size:13px;}
         .lbl{color:var(--sub);font-size:12px;}
         .save{background:#123a2b !important;border-color:#1d5c43 !important;color:var(--teal) !important;}
+        .save.bad{background:#2a1416 !important;border-color:#5a2231 !important;color:var(--pink) !important;}
         .layers{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;margin:0 0 8px;font-size:12px;color:var(--sub);}
         .layers .grp{display:inline-flex;flex-wrap:nowrap;gap:6px;align-items:center;}
         .ws-ctl a{display:flex !important;align-items:center;justify-content:center;color:#2b3640;}
