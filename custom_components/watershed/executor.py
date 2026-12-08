@@ -23,6 +23,10 @@ Three strategies, matching the three mechanisms the capture revealed:
                shape, run_desc, then restore the original. Costs two flash writes
                per swap, so it takes a back seat - used only if LIVE_PLAY proves
                unusable.
+               WARNING: flash memory wears out with repeated writes. Do not make
+               this the everyday method (12 passes a night is about 8,700 writes a
+               year). It is capped at MAX_SHAPE_WRITES_PER_DAY; past that a swap is
+               refused, not silently allowed.
 
 Fail-safe: every zone run ends in a stop (`action exit_all` + `/job/exit`), and the
 loop checks `should_stop()` between steps so an abort or a crash leaves nothing
@@ -34,6 +38,7 @@ its own.
 from __future__ import annotations
 
 import asyncio
+from datetime import date
 import logging
 import time
 from dataclasses import dataclass, field
@@ -78,6 +83,12 @@ class RunReport:
     detail: str = ""
 
 
+# Flash-wear guard for SWAP_SHAPE: two writes per swap, so this allows 5 swaps a day,
+# counted for the whole controller (not per zone) until we know whether shapes live in
+# the controller's flash or in each head's (docs/TO_VERIFY.md).
+MAX_SHAPE_WRITES_PER_DAY = 10
+
+
 class WateringExecutor:
     def __init__(self, control: ctl.WatershedControl, *,
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -87,6 +98,8 @@ class WateringExecutor:
         self._sleep = sleep
         self._now = monotonic
         self._log = logger or _LOGGER
+        self._shape_writes: tuple[str, int] = ("", 0)   # (local date, writes that day)
+        self._swap_warned = False
 
     async def run_plan(self, runs: list[ZoneRun], strategy: Strategy = Strategy.RUN_DESC, *,
                        should_stop: Callable[[], bool] | None = None,
@@ -149,6 +162,19 @@ class WateringExecutor:
         if not r.pattern:
             raise ctl.WatershedControlError(f"zone {r.zone}: SWAP_SHAPE needs a pattern")
         term = r.term_or_zone
+        day = date.today().isoformat()
+        used = self._shape_writes[1] if self._shape_writes[0] == day else 0
+        if getattr(self._c, "enabled", True) and not getattr(self._c, "dry_run", False):   # only real writes count
+            if used + 2 > MAX_SHAPE_WRITES_PER_DAY:
+                raise ctl.WatershedControlError(
+                    f"zone {r.zone}: shape swap refused - today's limit of {MAX_SHAPE_WRITES_PER_DAY} "
+                    "controller flash writes is used up (flash wears out with repeated writes)")
+            if not self._swap_warned:
+                self._swap_warned = True
+                self._log.warning("Shape swap writes the controller's flash memory twice per pass; "
+                                  "flash wears out with repeated writes. Limit: %s writes a day.",
+                                  MAX_SHAPE_WRITES_PER_DAY)
+            self._shape_writes = (day, used + 2)
         # Save the stored shape so we can put it back (flash write #1 is the new shape).
         original = None
         try:

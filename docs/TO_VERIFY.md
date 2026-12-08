@@ -164,3 +164,12 @@ Controller facts from `/system/info` (useful, non-sensitive):
   (gps_accuracy, accuracy, horizontal_accuracy and similar are read).
 - The learned antenna offset should come out the same (within an inch) on
   different heads.
+
+## Where zone shapes are stored (flash wear)
+Shapes are written to `/igsprinkler/<zone>/shape`, an address per head, so each head may
+keep its own copy. If so, each head's memory wears separately; if the controller holds
+them all, they share one chip. Until this is known, the shape-swap limit
+(`MAX_SHAPE_WRITES_PER_DAY` in executor.py) counts writes for the whole controller.
+- [ ] Find out whether a head keeps its shape when moved to another terminal, or after
+      the controller is replaced or reset (the shape travelling with the head means it
+      is stored on the head).

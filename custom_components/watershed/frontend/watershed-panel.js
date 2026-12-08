@@ -14,7 +14,7 @@
 // Irrigreen: each head's zone shape is programmable (50 points, distances from ~5 ft
 // out); how far a head can throw is set by system pressure - about 25 ft at 40 PSI,
 // 30 at 60, 35 at 80 - and is the same for every head. MAX_THROW_FT is only a fallback.
-const WS_VERSION = "0.29.1";
+const WS_VERSION = "0.29.2";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.

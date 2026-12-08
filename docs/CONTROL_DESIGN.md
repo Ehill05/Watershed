@@ -66,6 +66,13 @@ then write the original shape back. Two flash writes per swap, so it takes a bac
 -- used only if live-play (#2) turns out to run the stored shape rather than the fed
 points. `executor.Strategy.SWAP_SHAPE`.
 
+> **Warning: flash wear.** The controller stores shapes in flash memory, which wears out
+> with repeated writes. Each swap writes it twice, so 12 passes a night would be about
+> 8,700 writes a year. Don't make this the everyday method. The executor allows at most
+> `MAX_SHAPE_WRITES_PER_DAY` (10, so 5 swaps) real writes a day for the whole controller,
+> across all zones, logs a warning the first
+> time it swaps, and refuses further swaps that day with an error. Dry runs don't count.
+
 ## Fail-safe
 
 Every executor zone-run ends in a stop (`action exit_all` + `/job/exit`), and the loop
