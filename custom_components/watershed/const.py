@@ -10,6 +10,8 @@ CONF_HOST = "host"
 # (commands are built and logged, not sent) until they clear that too.
 CONF_ENABLE_CONTROL = "enable_control"
 CONF_CONTROL_DRY_RUN = "control_dry_run"
+# Non-admin Home Assistant users allowed to make changes in Watershed (a wall panel, say).
+CONF_EDITORS = "editors"
 DEFAULT_ENABLE_CONTROL = False
 DEFAULT_CONTROL_DRY_RUN = True
 

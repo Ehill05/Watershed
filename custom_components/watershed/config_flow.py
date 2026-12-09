@@ -9,10 +9,13 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import (
+    SelectOptionDict, SelectSelector, SelectSelectorConfig, SelectSelectorMode,
+)
 
 from .api import WatershedApi, WatershedApiError
 from .const import (
-    CONF_CONTROL_DRY_RUN, CONF_ENABLE_CONTROL, CONF_HOST,
+    CONF_CONTROL_DRY_RUN, CONF_EDITORS, CONF_ENABLE_CONTROL, CONF_HOST,
     DEFAULT_CONTROL_DRY_RUN, DEFAULT_ENABLE_CONTROL, DOMAIN,
 )
 
@@ -76,6 +79,11 @@ class WatershedOptionsFlow(OptionsFlow):
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)
         opts = self._entry.options
+        # Editors: active, non-admin people (admins can always edit; system users never).
+        people = [u for u in await self.hass.auth.async_get_users()
+                  if u.is_active and not u.system_generated and not u.is_admin]
+        known = {u.id for u in people}
+        editors = [e for e in (opts.get(CONF_EDITORS) or []) if e in known]
         schema = vol.Schema({
             vol.Required(
                 CONF_ENABLE_CONTROL,
@@ -85,5 +93,9 @@ class WatershedOptionsFlow(OptionsFlow):
                 CONF_CONTROL_DRY_RUN,
                 default=opts.get(CONF_CONTROL_DRY_RUN, DEFAULT_CONTROL_DRY_RUN),
             ): bool,
+            vol.Optional(CONF_EDITORS, default=editors): SelectSelector(SelectSelectorConfig(
+                options=[SelectOptionDict(value=u.id, label=u.name or "(unnamed user)") for u in sorted(people, key=lambda x: (x.name or "").lower())],
+                multiple=True, mode=SelectSelectorMode.LIST,
+            )),
         })
         return self.async_show_form(step_id="init", data_schema=schema)

@@ -22,15 +22,17 @@
   "options": {
     "step": {
       "init": {
-        "title": "Watering control",
+        "title": "Watering control and editors",
         "description": "Watershed ships read-only. Turn watering control on only when you're ready for it to command the controller. It stays in dry-run (commands are logged, never sent) until you also clear that box.",
         "data": {
           "enable_control": "Enable watering control",
-          "control_dry_run": "Dry run (log commands, don't send them)"
+          "control_dry_run": "Dry run (log commands, don't send them)",
+          "editors": "People who can make changes"
         },
         "data_description": {
           "enable_control": "Off: Watershed only reads from the controller.",
-          "control_dry_run": "On: commands are built and logged but never sent. Clear it when you're ready for Watershed to water."
+          "control_dry_run": "On: commands are built and logged but never sent. Clear it when you're ready for Watershed to water.",
+          "editors": "Administrators can always make changes in Watershed. Tick other Home Assistant users who should too, such as the account a wall panel signs in with. Everyone else can look but not change anything."
         }
       }
     }

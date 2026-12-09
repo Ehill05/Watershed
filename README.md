@@ -31,6 +31,14 @@ left out. Settings shows when it was taken and what it holds, and admins can
 download a copy. Restoring it to the controller arrives with the control phase
 (until then Watershed never writes to the controller).
 
+## Who can make changes
+
+Home Assistant administrators can always make changes in Watershed. Everyone else can
+look but not change anything: the panel shows a view-only note and has no Map editor.
+To let another user make changes, such as the account a wall panel signs in with, go to
+Settings > Devices & services > Watershed > Configure and tick them under **People who
+can make changes**. Downloading the master backup stays admin-only.
+
 ## Screens
 
 Seven tabs, left-aligned, at one width on every page so nothing shifts as you switch.

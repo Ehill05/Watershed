@@ -7,6 +7,8 @@ round trip. Command/write operations are added in the control phase.
 
 from __future__ import annotations
 
+from functools import wraps
+
 import json
 import time
 
@@ -16,12 +18,13 @@ import voluptuous as vol
 
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import Unauthorized
 
 from homeassistant.util import dt as dt_util
 
 from .backup import async_load_master, summarize
 from .const import (
-    DOMAIN, WS_BACKUP_DOWNLOAD, WS_BACKUP_SUMMARY, WS_CHECK_MANUAL, WS_CONTROL_STATUS,
+    CONF_EDITORS, DOMAIN, WS_BACKUP_DOWNLOAD, WS_BACKUP_SUMMARY, WS_CHECK_MANUAL, WS_CONTROL_STATUS,
     WS_GET_DATA, WS_REFRESH, WS_GET_MAP, WS_GET_RESTRICTIONS, WS_GET_SCHEDULE, WS_RESTRICTIONS_PREVIEW,
     WS_RUN_ZONE, WS_SAVE_MAP, WS_SAVE_RESTRICTIONS, WS_SAVE_SCHEDULE, WS_SCHEDULE_PREVIEW,
     WS_SCHEDULE_WEEK, WS_SET_TIER, WS_SET_ZONE_PREF, WS_STOP,
@@ -74,6 +77,25 @@ def _active_run(coordinator) -> dict | None:
     return dict(cur) if cur else None
 
 
+def can_edit(hass: HomeAssistant, user) -> bool:
+    """Admins, plus the users an admin listed as editors in Watershed's options."""
+    if user is None:
+        return False
+    if user.is_admin:
+        return True
+    return any(user.id in (e.options.get(CONF_EDITORS) or []) for e in hass.config_entries.async_entries(DOMAIN))
+
+
+def require_editor(func):
+    """Like websocket_api.require_admin, but also lets Watershed's editors through."""
+    @wraps(func)
+    def with_editor(hass: HomeAssistant, connection, msg) -> None:
+        if not can_edit(hass, connection.user):
+            raise Unauthorized
+        func(hass, connection, msg)
+    return with_editor
+
+
 def _first_coordinator(hass: HomeAssistant):
     entries = [e for e in hass.config_entries.async_entries(DOMAIN)
                if getattr(e, "runtime_data", None) is not None]
@@ -121,7 +143,7 @@ async def _ws_get_data(hass: HomeAssistant, connection, msg) -> None:
     if coordinator.data is None:
         connection.send_error(msg["id"], "not_ready", "No data from the controller yet.")
         return
-    connection.send_result(msg["id"], _snapshot(coordinator))
+    connection.send_result(msg["id"], {**_snapshot(coordinator), "can_edit": can_edit(hass, connection.user)})
 
 
 # A manual refresh re-reads everything (about 20 requests), so taps closer together
@@ -146,7 +168,7 @@ async def _ws_refresh(hass: HomeAssistant, connection, msg) -> None:
     if not coordinator.last_update_success or coordinator.data is None:
         connection.send_error(msg["id"], "unreachable", "Couldn't reach the controller. Check that it's powered on and connected.")
         return
-    connection.send_result(msg["id"], _snapshot(coordinator))
+    connection.send_result(msg["id"], {**_snapshot(coordinator), "can_edit": can_edit(hass, connection.user)})
 
 
 @websocket_api.websocket_command({vol.Required("type"): WS_GET_MAP})
@@ -157,7 +179,7 @@ async def _ws_get_map(hass: HomeAssistant, connection, msg) -> None:
         connection.send_error(msg["id"], "not_found", "No Irrigreen controller is set up.")
         return
     layout = await async_load_map(hass, coordinator.controller_id)
-    if not connection.user.is_admin:
+    if not can_edit(hass, connection.user):
         layout = map_for_viewer(layout)
     connection.send_result(msg["id"], layout)
 
@@ -188,7 +210,7 @@ def map_for_viewer(layout: dict) -> dict:
     return out
 
 
-@websocket_api.require_admin
+@require_editor
 @websocket_api.websocket_command({vol.Required("type"): WS_SAVE_MAP, vol.Required("map"): dict})
 @websocket_api.async_response
 async def _ws_save_map(hass: HomeAssistant, connection, msg) -> None:
@@ -251,7 +273,7 @@ async def _ws_check_manual(hass: HomeAssistant, connection, msg) -> None:
     connection.send_result(msg["id"], rmod.check_manual(_program(coordinator), _now(), msg["seconds"]))
 
 
-@websocket_api.require_admin
+@require_editor
 @websocket_api.websocket_command({
     vol.Required("type"): WS_RUN_ZONE,
     vol.Required("zone"): vol.All(int, vol.Range(min=1, max=64)),
@@ -309,7 +331,7 @@ async def _ws_run_zone(hass: HomeAssistant, connection, msg) -> None:
                                        "dry_run": control.dry_run, "overrode": not chk["allowed"]})
 
 
-@websocket_api.require_admin
+@require_editor
 @websocket_api.websocket_command({vol.Required("type"): WS_STOP})
 @websocket_api.async_response
 async def _ws_stop(hass: HomeAssistant, connection, msg) -> None:
@@ -349,7 +371,7 @@ async def _ws_get_schedule(hass: HomeAssistant, connection, msg) -> None:
     connection.send_result(msg["id"], {"schedule": cfg})
 
 
-@websocket_api.require_admin
+@require_editor
 @websocket_api.websocket_command({
     vol.Required("type"): WS_SAVE_SCHEDULE,
     vol.Required("schedule"): dict,
@@ -429,7 +451,7 @@ async def _store_program(hass, coordinator, program: dict) -> dict:
     return clean
 
 
-@websocket_api.require_admin
+@require_editor
 @websocket_api.websocket_command({
     vol.Required("type"): WS_SAVE_RESTRICTIONS,
     vol.Optional("program"): dict,
@@ -453,7 +475,7 @@ async def _ws_save_restrictions(hass: HomeAssistant, connection, msg) -> None:
     connection.send_result(msg["id"], {"program": clean, "status": rmod.status(clean, _now())})
 
 
-@websocket_api.require_admin
+@require_editor
 @websocket_api.websocket_command({
     vol.Required("type"): WS_SET_TIER,
     vol.Optional("tier"): vol.Any(None, str),
@@ -496,7 +518,7 @@ async def _ws_restrictions_preview(hass: HomeAssistant, connection, msg) -> None
     connection.send_result(msg["id"], payload)
 
 
-@websocket_api.require_admin
+@require_editor
 @websocket_api.websocket_command({
     vol.Required("type"): WS_SET_ZONE_PREF,
     vol.Required("zone"): vol.All(int, vol.Range(min=1, max=64)),
@@ -590,7 +612,7 @@ async def _ws_get_conditions(hass: HomeAssistant, connection, msg) -> None:
         connection.send_result(msg["id"], await _conditions_payload(coordinator))
 
 
-@websocket_api.require_admin
+@require_editor
 @websocket_api.websocket_command({vol.Required("type"): WS_SAVE_CONDITIONS, vol.Required("rules"): list})
 @websocket_api.async_response
 async def _ws_save_conditions(hass: HomeAssistant, connection, msg) -> None:
@@ -599,7 +621,7 @@ async def _ws_save_conditions(hass: HomeAssistant, connection, msg) -> None:
         connection.send_result(msg["id"], await _store_rules(hass, coordinator, msg["rules"]))
 
 
-@websocket_api.require_admin
+@require_editor
 @websocket_api.websocket_command({
     vol.Required("type"): WS_LOAD_PACK, vol.Required("pack"): str,
     vol.Optional("mapping", default={}): dict, vol.Optional("options", default={}): dict,
@@ -633,7 +655,7 @@ async def _ws_export_conditions(hass: HomeAssistant, connection, msg) -> None:
     connection.send_result(msg["id"], cmod.export(rules))
 
 
-@websocket_api.require_admin
+@require_editor
 @websocket_api.websocket_command({
     vol.Required("type"): WS_IMPORT_CONDITIONS, vol.Required("doc"): vol.Any(dict, str),
     vol.Optional("mapping"): dict, vol.Optional("replace", default=False): bool,
@@ -698,7 +720,7 @@ def _recorder(hass) -> TrackRecorder:
     return data["_track"]
 
 
-@websocket_api.require_admin
+@require_editor
 @websocket_api.websocket_command({
     vol.Required("type"): WS_TRACK, vol.Required("action"): vol.In(["start", "stop", "status", "clear"]),
     vol.Optional("entity"): str, vol.Optional("fix_entity"): vol.Any(None, str),

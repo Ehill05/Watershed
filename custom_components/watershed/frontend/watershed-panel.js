@@ -14,7 +14,7 @@
 // Irrigreen: each head's zone shape is programmable (50 points, distances from ~5 ft
 // out); how far a head can throw is set by system pressure - about 25 ft at 40 PSI,
 // 30 at 60, 35 at 80 - and is the same for every head. MAX_THROW_FT is only a fallback.
-const WS_VERSION = "0.29.2";
+const WS_VERSION = "0.30.0";
 const MAX_POINTS = 50, MAX_THROW_FT = 30, MAX_ZONES = 16;
 // Auto-fit scoring, per square of ground: +1 for lawn only this zone waters; these
 // penalties for spray landing off the yard, on an obstacle, or on a neighbour's lawn.
@@ -891,7 +891,7 @@ class WatershedPanel extends HTMLElement {
     try { this._data = await this._hass.connection.sendMessagePromise({ type: "watershed/refresh" }); this._error = null; }
     catch (e) { this._error = (e && e.message) || "Couldn't reach the controller."; }
     this._refreshing = false;
-    this._updateHeader(); this._renderStatus();
+    this._updateHeader(); this._renderStatus(); if (this._data) this._editRightsCheck();
   }
   async _refresh() {
     if (!this._hass) return;
@@ -899,6 +899,7 @@ class WatershedPanel extends HTMLElement {
     try { this._data = await this._hass.connection.sendMessagePromise({ type: "watershed/get_data" }); this._error = null; }
     catch (e) { this._error = (e && e.message) || "Couldn't reach the controller."; }
     this._updateHeader();
+    if (this._data) this._editRightsCheck();
     // Patch what changed instead of rebuilding the page: no scroll jumps, open sheets stay open.
     if (this._tab === "zones") this._zonesLive(true);
     else if (this._tab === "yard") { this._renderStatus(); if (!this._anim) { this._redraw(); this._renderZoneInfo(); } }
@@ -950,10 +951,22 @@ class WatershedPanel extends HTMLElement {
     this._saveMap();
   }
   /* Watering and layout changes need an admin (the server checks too); others can look. */
-  _isAdmin() { return !(this._hass && this._hass.user && this._hass.user.is_admin === false); }
+  // The server says whether this user may make changes (admins, plus the editors an admin
+  // picked in Watershed's options); until it has, go by Home Assistant's admin flag.
+  _canEdit() {
+    if (this._data && typeof this._data.can_edit === "boolean") return this._data.can_edit;
+    return !(this._hass && this._hass.user && this._hass.user.is_admin === false);
+  }
+  /* After new data: if editing rights changed (first load, or an admin changed the list), redraw what depends on them. */
+  _editRightsCheck() {
+    const now = this._canEdit();
+    if (this._lastCanEdit === undefined) { this._lastCanEdit = now; if (now) return; }
+    else if (now === this._lastCanEdit) return;
+    this._lastCanEdit = now; this._renderNav(); this._renderBody();
+  }
   async _saveMap() {
     if (!this._map || !this._hass) return;
-    if (!this._isAdmin()) { this._dirty = false; return; }   // a viewer's layer toggles stay in this browser only
+    if (!this._canEdit()) { this._dirty = false; return; }   // a viewer's layer toggles stay in this browser only
     if (this._mapLoadFailed) {           // we never read your saved layout: don't overwrite it
       this._saveMsg = "Not saved: layout didn't load"; this._saveErr = this._mapLoadErr; this._afterSave();
       this._loadMap(); return;
@@ -1298,7 +1311,7 @@ class WatershedPanel extends HTMLElement {
           <span class="xchip state c-off" id="state">…</span>
           <button class="xbtn stop sm" id="stopall" disabled>■ Stop all</button></header>
         <div class="navwrap"><button class="navarr l" id="navl" tabindex="-1" aria-label="Scroll to earlier pages">\u2039</button><nav id="nav" aria-label="Watershed pages"></nav><button class="navarr r" id="navr" tabindex="-1" aria-label="Scroll to more pages">\u203a</button></div>
-        <div class="viewonly" id="viewonly" hidden>View only: you're signed in without administrator rights, so you can see everything here but changes need an administrator.</div>
+        <div class="viewonly" id="viewonly" hidden>View only: this Home Assistant user can see everything here but can't make changes. An administrator can allow it under Settings \u2192 Devices & services \u2192 Watershed \u2192 Configure.</div>
         <div id="body"></div>
       </div>`;
     this._renderNav();
@@ -1324,9 +1337,9 @@ class WatershedPanel extends HTMLElement {
     const nav = this.shadowRoot.getElementById("nav"); if (!nav) return;
     // Profiles live under Map editor, the controller's own schedules under Settings.
     const tabs = [["yard", "Yard"], ["zones", "Zones"], ["plan", "Plan"], ["restrictions", "Restrictions"], ["conditions", "Conditions"], ["editor", "Map editor"], ["settings", "Settings"]]
-      .filter(([k]) => k !== "editor" || this._isAdmin());
-    if (this._tab === "editor" && !this._isAdmin()) this._tab = "yard";
-    const vo = this.shadowRoot.getElementById("viewonly"); if (vo) vo.hidden = this._isAdmin();
+      .filter(([k]) => k !== "editor" || this._canEdit());
+    if (this._tab === "editor" && !this._canEdit()) this._tab = "yard";
+    const vo = this.shadowRoot.getElementById("viewonly"); if (vo) vo.hidden = this._canEdit();
     if (this._tab === "schedule" || this._tab === "profiles") this._tab = this._tab === "profiles" ? "editor" : "settings";
     const keep = nav.scrollLeft;
     nav.innerHTML = tabs.map(([k, l]) => `<button data-t="${k}" class="${this._tab === k ? "on" : ""}" ${this._tab === k ? 'aria-current="page"' : ""}>${l}</button>`).join("");
@@ -1768,7 +1781,7 @@ class WatershedPanel extends HTMLElement {
     setTimeout(() => this._refresh(), 800);
   }
   _wsErr(e) {
-    if (e && e.code === "unauthorized") return "Only a Home Assistant administrator can change this.";
+    if (e && e.code === "unauthorized") return "This user can't make changes. An administrator can allow it in Watershed's options (Configure).";
     if (e && e.code === "control_disabled") return e.message || "Watering control is off — enable it in the integration's options.";
     return (e && e.message) ? e.message : "Command failed.";
   }
@@ -3043,7 +3056,7 @@ class WatershedPanel extends HTMLElement {
       ? `<div class="kv"><span>Controller ID</span><span>${this._esc(d.controller_id)}</span></div><div class="kv"><span>Firmware</span><span>${this._esc((d.system_info.controller || {}).version || "?")}</span></div><div class="kv"><span>Address</span><span>${this._esc(d.host)}</span></div><button class="b" id="hideids" style="margin-top:8px">Hide</button>`
       : `<div class="sub">Hidden so it stays out of screenshots.</div><button class="b" id="showids" style="margin-top:8px">Show controller details</button>`) : `<div class="muted">Not connected.</div>`;
     return `<div class="ph"><div><h2>Settings</h2><div class="sub">Saved with your map. Watering control (off / dry run / live) is set in the integration's options.</div></div>
-        <button class="xbtn go" id="setsave" ${this._isAdmin() ? "" : "hidden"}>${this._saveMsg || "Save settings"}</button></div>
+        <button class="xbtn go" id="setsave" ${this._canEdit() ? "" : "hidden"}>${this._saveMsg || "Save settings"}</button></div>
       <div class="grid2" style="align-items:start"><div style="display:flex;flex-direction:column;gap:14px">
       ${this._sourcesCard()}
       <div class="card"><h3>Appearance</h3>
@@ -3165,7 +3178,7 @@ class WatershedPanel extends HTMLElement {
     });
     // the fields Save settings reads: show a bar that stays in view until they're saved
     const SETF = /^(s_src|s_hide|s_tm|s_psi|s_ft|s_dir|s_theme)$/;
-    const mark = (e) => { const t = e.target; if (!t || !this._isAdmin() || !(SETF.test(t.name || "") || SETF.test(t.id || ""))) return;
+    const mark = (e) => { const t = e.target; if (!t || !this._canEdit() || !(SETF.test(t.name || "") || SETF.test(t.id || ""))) return;
       this._setDirty = true; const bar = r.getElementById("setbar"); if (bar) bar.hidden = false; };
     if (!this._setWired) { const pg = r.getElementById("body"); pg.addEventListener("input", mark); pg.addEventListener("change", mark); this._setWired = true; }
     const bs = r.getElementById("setbarsave"); if (bs) bs.addEventListener("click", () => r.getElementById("setsave").click());
@@ -3287,7 +3300,7 @@ class WatershedPanel extends HTMLElement {
           <ol><li><b>Yard areas:</b> tap around the edge of the lawn.</li><li><b>Obstacles:</b> outline the house, beds and patios.</li>
           <li><b>Heads:</b> tap where each sprinkler head is and pick its zone.</li><li><b>Zones:</b> Auto-layout splits the lawn between the heads.</li></ol>
           <div class="sub">Watering works without a map; the map adds coverage checks and live zone shading.</div>
-          ${this._isAdmin() ? `<button class="xbtn go" id="startmap">Open the map editor</button>` : `<div class="sub">An administrator can draw it under Map editor.</div>`}</div>` : ""}
+          ${this._canEdit() ? `<button class="xbtn go" id="startmap">Open the map editor</button>` : `<div class="sub">An administrator can draw it under Map editor.</div>`}</div>` : ""}
         <div class="layers" id="layers"></div>
         <div class="yard"><div><div id="lmap"></div><div class="demobar" id="demobar"></div><div class="zinfo" id="zinfo"></div></div>
         <div class="card ystat" id="status"></div></div>`;
@@ -3333,7 +3346,7 @@ class WatershedPanel extends HTMLElement {
       ${row("Updated", d.updated ? new Date(d.updated).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" }) : "")}
       ${warn}
       <div class="sub" style="margin:12px 0 4px">Zones</div><div class="zlist">${zones}</div>
-      ${this._isAdmin() ? `<button class="b" id="toeditor" style="margin-top:12px">Open map editor \u2192</button>` : ""}`;
+      ${this._canEdit() ? `<button class="b" id="toeditor" style="margin-top:12px">Open map editor \u2192</button>` : ""}`;
     wireR();
     el.querySelectorAll("[data-zone]").forEach((z) => z.addEventListener("click", () => { this._zonePage = parseInt(z.dataset.zone, 10); this._goTab("zones"); }));
     const te = el.querySelector("#toeditor"); if (te) te.addEventListener("click", () => this._goTab("editor"));

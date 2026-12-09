@@ -68,6 +68,9 @@ Checked items were confirmed from the Home Assistant log of Dec 7, 2026.
       map note's × closes it.
 - [ ] Change a setting and don't save: an "Unsaved changes" bar stays in view, and
       leaving the page asks first.
+- [ ] Sign in as a non-admin user: a view-only note shows and there's no Map editor.
+      Tick that user under Configure > People who can make changes: after a few
+      seconds the note goes, the Map editor appears, and changes save.
 
 ### Restrictions
 - [ ] Restrictions → "Start from a template…" → **Basic town template**.
